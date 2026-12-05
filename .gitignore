@@ -1,0 +1,12 @@
+# Dipendenze
+node_modules/
+
+# Variabili d'ambiente
+.env
+
+# Certificati (contengono la chiave privata)
+certs/
+
+# Dati generati dall'app
+content/
+profile_pics/
