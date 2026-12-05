@@ -142,19 +142,26 @@ app.get("/api/notes/", (request, response) => {
     }
 });
 
-app.get("/api/users/", (request, response) => {
-    (async () => {
-        const users = [];
-        if (request.query.include_id) {
-            for (const id of request.query.include_id) {
-                if (id.length === 24)
-                    users.push(await usersCollection.findOne({ _id: ObjectId.createFromHexString(id) }));
-            }
+app.get("/api/users/", async (request, response) => {
+    try {
+        const raw = request.query.include_id;
+        if (raw) {
+            // accetta array, oggetto (qs lo crea oltre 20 elementi) o stringa singola
+            const ids = Array.isArray(raw) ? raw
+                : typeof raw === "object" ? Object.values(raw)
+                : [raw];
+            const validIds = ids
+                .filter(id => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id))
+                .map(id => ObjectId.createFromHexString(id));
+            const users = await usersCollection.find({ _id: { $in: validIds } }).toArray();
             response.send({ users });
         } else {
-            usersCollection.find({}).toArray({}).then(v => response.send({ users: v }));
+            response.send({ users: await usersCollection.find({}).toArray() });
         }
-    })();
+    } catch (err) {
+        console.error(err);
+        response.status(500).send({ error: "Errore interno" });
+    }
 });
 
 app.get("/api/comments/", authenticateTokenOptional, (request, response) => {
