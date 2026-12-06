@@ -974,16 +974,22 @@ app.post("/api/like/", authenticateToken, (request, response) => {
 app.put("/api/user", authenticateToken, uploadAvatar.single('avatar'), (request, response) => {
     const body = request.body;
     if (!body.username || !body.birthdate) return;
+    const update = {
+        role: body.role,
+        school: body.school ? body.school.trim().substring(0, 40) : "",
+        bio: body.bio ? body.bio.trim().substring(0, 500) : "",
+        subject: body.subject ? body.subject.trim().substring(0, 40) : "",
+        birthdate: body.birthdate,
+        username: body.username.trim().substring(0, 30)
+    };
+    // Il genere cambia solo se è uno dei valori previsti: senza, resta quello salvato
+    if (["male", "female", "other"].includes(body.gender)) update.gender = body.gender;
+    // L'immagine cambia solo se viene rimossa o caricata: senza avatar resta com'era
+    if (body.pic_deleted) update.profile_pic_url = "";
+    else if (request.file) update.profile_pic_url = request.user.id + '.jpeg';
+
     usersCollection.updateOne({ _id: ObjectId.createFromHexString(request.user.id) }, {
-        $set: {
-            profile_pic_url: body.pic_deleted ? "" : request.user.id + '.jpeg',
-            role: body.role,
-            school: body.school ? body.school.trim().substring(0, 40) : "",
-            bio: body.bio ? body.bio.trim().substring(0, 500) : "",
-            subject: body.subject ? body.subject.trim().substring(0, 40) : "",
-            birthdate: body.birthdate,
-            username: body.username.trim().substring(0, 30)
-        }
+        $set: update
     }).then(() => {
         if (body.pic_deleted) {
             fs.unlink('profile_pics/' + request.user.id + '.jpeg', (err) => { });
