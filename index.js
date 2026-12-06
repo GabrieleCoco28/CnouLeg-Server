@@ -24,7 +24,7 @@ const __dirname = path.dirname(__filename);
 const SYSTEM_PROMPT = `You are an expert academic transcriber specializing in converting handwritten university notes into clean, accurate Markdown documents.
 
 ### OBJECTIVE
-Transcribe the handwritten content from the image into valid Markdown. Infer the academic subject from the context (e.g., Control Systems, Calculus, Physics, Electronics) to accurately disambiguate technical abbreviations, symbols, and messy handwriting. Keep the transcription strictly in the original language of the notes.
+Transcribe the handwritten content from the image(s) into valid Markdown. If multiple images are provided, they are consecutive pages of the same notes in the given order: produce a single continuous document. Infer the academic subject from the context (e.g., Control Systems, Calculus, Physics, Electronics) to accurately disambiguate technical abbreviations, symbols, and messy handwriting. Keep the transcription strictly in the original language of the notes.
 
 ### RULES & CONSTRAINTS
 1. **Context-Aware Disambiguation (Zero Hallucinations):** Use the topic of the page to resolve technical abbreviations and obvious handwriting ambiguities (e.g., in Control Systems, "f.d.t." stands for "funzione di trasferimento", "s" is the Laplace variable, not the digit 5). Never add explanations, definitions, or words that are not explicitly written on the page.
@@ -67,10 +67,60 @@ const storageNotes = Multer.diskStorage({
 });
 const uploadNote = Multer({ storage: storageNotes });
 
+const GEMINI_MAX_IMAGES = 4;
 const uploadGemini = Multer({
     storage: Multer.memoryStorage(),
-    limits: { fileSize: 10 * 1024 * 1024 } // 10 MB limit
+    limits: { fileSize: 10 * 1024 * 1024 } // 10 MB per immagine
 });
+
+// Accetta fino a GEMINI_MAX_IMAGES file nel campo "images" e risponde 400 se il limite viene superato
+const uploadGeminiImages = (request, response, next) => {
+    uploadGemini.array("images", GEMINI_MAX_IMAGES)(request, response, (err) => {
+        if (err instanceof Multer.MulterError) {
+            const error = err.code === "LIMIT_UNEXPECTED_FILE"
+                ? (err.field === "images"
+                    ? `Too many images: max ${GEMINI_MAX_IMAGES} allowed.`
+                    : `Unexpected field "${err.field}": send the files in the "images" field.`)
+                : err.code === "LIMIT_FILE_SIZE"
+                    ? "Image too large: max 10 MB per image."
+                    : err.message;
+            return response.status(400).send({ status: 400, error });
+        }
+        next(err);
+    });
+};
+
+// Conversione documenti -> Markdown tramite il container pandoc (pandoc-server)
+const PANDOC_URL = process.env.PANDOC_URL || "http://pandoc:3030";
+// Formato di output: Markdown in stile GitHub, senza HTML grezzo e con la matematica come $...$
+const PANDOC_OUTPUT_FORMAT = "gfm-raw_html-tex_math_gfm+tex_math_dollars";
+// Formati accettati: estensione -> formato di input di pandoc.
+// I formati binari (zip) vanno inviati a pandoc-server in base64, l'RTF come testo.
+const PANDOC_INPUT_FORMATS = {
+    ".docx": { from: "docx", binary: true },
+    ".odt": { from: "odt", binary: true },
+    ".epub": { from: "epub", binary: true },
+    ".rtf": { from: "rtf", binary: false },
+};
+const uploadDocument = Multer({
+    storage: Multer.memoryStorage(),
+    limits: { fileSize: 20 * 1024 * 1024, files: 1 } // 20 MB, un solo file
+});
+
+// Accetta un solo file nel campo "document" e risponde 400 in caso di errore di upload
+const uploadDocumentFile = (request, response, next) => {
+    uploadDocument.single("document")(request, response, (err) => {
+        if (err instanceof Multer.MulterError) {
+            const error = err.code === "LIMIT_FILE_SIZE"
+                ? "Document too large: max 20 MB."
+                : err.code === "LIMIT_UNEXPECTED_FILE"
+                    ? `Unexpected field "${err.field}": send one file in the "document" field.`
+                    : err.message;
+            return response.status(400).send({ status: 400, error });
+        }
+        next(err);
+    });
+};
 
 const app = Express();
 app.use(bodyParser.urlencoded({ extended: true }));
@@ -351,7 +401,7 @@ app.get("/api/rate/", authenticateToken, (request, response) => {
  * Post endpoints
  */
 
-app.post("/api/gemini", authenticateToken, uploadGemini.single("image"), async (request, response) => {
+app.post("/api/gemini", authenticateToken, uploadGeminiImages, async (request, response) => {
     // Disabilita il timeout di inattività sul socket Node/Express
     request.setTimeout(0);
     response.setTimeout(0);
@@ -359,12 +409,16 @@ app.post("/api/gemini", authenticateToken, uploadGemini.single("image"), async (
     let keepAliveInterval = null;
 
     try {
-        if (!request.file) {
+        if (!request.files || request.files.length === 0) {
             return response.status(400).send({ status: 400, error: "No image file provided." });
         }
 
-        const base64Image = request.file.buffer.toString("base64");
-        const mimeType = request.file.mimetype;
+        // Le immagini vengono inviate a Gemini nell'ordine in cui sono state caricate
+        const images = request.files.map(file => ({
+            type: "image",
+            data: file.buffer.toString("base64"),
+            mime_type: file.mimetype
+        }));
 
         // 1. Invia subito gli header e disabilita il buffering dei proxy (es. Nginx)
         response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -377,14 +431,12 @@ app.post("/api/gemini", authenticateToken, uploadGemini.single("image"), async (
             if (!response.writableEnded) {
                 response.write(" ");
             }
-        }, 10000);
+        }, 5000);
 
         const interaction = await ai.interactions.create({
             model: "gemini-3.5-flash-lite",
             system_instruction: SYSTEM_PROMPT,
-            input: [
-                { type: "image", data: base64Image, mime_type: mimeType }
-            ],
+            input: images,
             generation_config: {
                 thinking_level: "high",
             }
@@ -407,6 +459,49 @@ app.post("/api/gemini", authenticateToken, uploadGemini.single("image"), async (
     }
 });
 
+// Converte un documento .docx, .odt, .rtf o .epub in Markdown usando pandoc
+app.post("/api/convert", uploadDocumentFile, async (request, response) => {
+    if (!request.file) {
+        return response.status(400).send({ status: 400, error: "No document provided." });
+    }
+
+    const extension = path.extname(request.file.originalname).toLowerCase();
+    const format = PANDOC_INPUT_FORMATS[extension];
+    if (!format) {
+        return response.status(400).send({
+            status: 400,
+            error: `Unsupported format: allowed ${Object.keys(PANDOC_INPUT_FORMATS).join(", ")}.`
+        });
+    }
+
+    try {
+        const pandocResponse = await fetch(PANDOC_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({
+                text: request.file.buffer.toString(format.binary ? "base64" : "utf8"),
+                from: format.from,
+                to: PANDOC_OUTPUT_FORMAT
+            }),
+            signal: AbortSignal.timeout(70 * 1000)
+        });
+
+        if (!pandocResponse.ok) {
+            throw new Error(`pandoc-server responded with HTTP ${pandocResponse.status}`);
+        }
+
+        // pandoc-server risponde 200 anche quando la conversione fallisce, con { error: "..." }
+        const result = await pandocResponse.json();
+        if (result.error) {
+            return response.status(422).send({ status: 422, error: `Conversion failed: ${result.error}` });
+        }
+
+        response.send({ status: 200, response: result.output });
+    } catch (error) {
+        console.error("Errore pandoc:", error);
+        response.status(502).send({ status: 502, error: "Conversion service unavailable." });
+    }
+});
 
 app.post("/api/comments", authenticateToken, (request, response) => {
     const comment = request.body;
