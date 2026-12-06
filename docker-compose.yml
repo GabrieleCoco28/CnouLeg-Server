@@ -72,7 +72,8 @@ services:
       - .env
     environment:
       PANDOC_URL: "http://pandoc:3030"
-    command: ["npx", "nodemon", "--legacy-watch", "index.js"]
+    # --exitcrash: se l'API crasha il container si ferma e Docker lo riavvia (restart: unless-stopped)
+    command: ["npx", "nodemon", "--legacy-watch", "--exitcrash", "index.js"]
     volumes:
       - .:/app
       - /app/node_modules
@@ -82,10 +83,15 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+        restart: true
+      mssql:
+        condition: service_healthy
+        restart: true
       mssql-init:
         condition: service_completed_successfully
       pandoc:
         condition: service_healthy
+        restart: true
 
 volumes:
   mongodb_data:
