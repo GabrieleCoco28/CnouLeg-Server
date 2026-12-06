@@ -146,10 +146,34 @@ const usersCollection = database.collection("Users");
 const ratingsCollection = database.collection("Ratings");
 const likesCollection = database.collection("Likes");
 
-const listingPath = __dirname;
+const PROFILE_PICS_DIR = path.join(__dirname, "profile_pics");
+const CONTENT_DIR = path.join(__dirname, "content");
+
+// Risolve un percorso richiesto restando dentro baseDir, impedendo il path traversal.
+// Ritorna il percorso assoluto sicuro, oppure null se esce dalla cartella o è malformato.
+function resolveWithin(baseDir, relativePath) {
+    let decoded;
+    try {
+        decoded = decodeURIComponent(relativePath);
+    } catch {
+        return null; // codifica percentuale non valida
+    }
+    if (decoded.includes("\0")) return null; // byte NUL
+    const target = path.normalize(path.join(baseDir, decoded));
+    if (target !== baseDir && !target.startsWith(baseDir + path.sep)) return null;
+    return target;
+}
+
+// Tipi che il browser potrebbe eseguire sullo stesso dominio (rischio XSS): vanno forzati in download
+const EXECUTABLE_MIME_TYPES = new Set([
+    "text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"
+]);
 
 const server = https.createServer(options, app);
-sql.connect(process.env.MSSQL_CONN || "User Id=sa;Password=CnouLegMSSQL2024!;Server=mssql,1433;Database=CnouLeg;Encrypt=True;TrustServerCertificate=Yes");
+if (!process.env.MSSQL_CONN) {
+    throw new Error("MSSQL_CONN non impostata: aggiungila al file .env");
+}
+sql.connect(process.env.MSSQL_CONN);
 
 server.listen(443, () => {
     console.log("Server in ascolto");
@@ -309,36 +333,50 @@ app.get("/api/comments/", authenticateTokenOptional, (request, response) => {
 });
 
 app.get("/profile_pics/*path", (request, response) => {
-    const filePath = path.join(listingPath, request.path);
+    const filePath = resolveWithin(PROFILE_PICS_DIR, request.path.slice("/profile_pics/".length));
+    if (!filePath) {
+        return response.status(400).end();
+    }
 
     if (!fs.existsSync(filePath)) {
         return response.status(404).end();
     }
 
     if (fs.statSync(filePath).isDirectory()) {
-        const filesInDir = fs.readdirSync(filePath);
         return response.status(403).end();
     } else {
         const fileContent = fs.readFileSync(filePath);
         response.set('Content-Type', 'image/jpeg');
+        response.set('X-Content-Type-Options', 'nosniff');
         return response.send(fileContent);
     }
 });
 
 app.get("/content/*path", (request, response) => {
-    const filePath = path.join(listingPath, decodeURI(request.path));
+    const filePath = resolveWithin(CONTENT_DIR, request.path.slice("/content/".length));
+    if (!filePath) {
+        return response.status(400).end();
+    }
 
     if (!fs.existsSync(filePath)) {
         return response.status(404).end();
     }
 
     if (fs.statSync(filePath).isDirectory()) {
-        const filesInDir = fs.readdirSync(filePath);
         return response.status(403).end();
     }
 
-    const mimeType = mime.lookup(request.path);
-    if (mimeType && mimeType.split("/")[0] === "video") {
+    const mimeType = mime.lookup(filePath) || "application/octet-stream";
+    response.set('X-Content-Type-Options', 'nosniff');
+
+    // File che il browser potrebbe eseguire (HTML, SVG, XML): forzane il download invece di mostrarli inline
+    if (EXECUTABLE_MIME_TYPES.has(mimeType)) {
+        response.set('Content-Type', 'application/octet-stream');
+        response.set('Content-Disposition', 'attachment');
+        return response.send(fs.readFileSync(filePath));
+    }
+
+    if (mimeType.split("/")[0] === "video") {
         const stat = fs.statSync(filePath);
         const fileSize = stat.size;
         const range = request.headers.range;
@@ -460,7 +498,7 @@ app.post("/api/gemini", authenticateToken, uploadGeminiImages, async (request, r
 });
 
 // Converte un documento .docx, .odt, .rtf o .epub in Markdown usando pandoc
-app.post("/api/convert", uploadDocumentFile, async (request, response) => {
+app.post("/api/convert", authenticateToken, uploadDocumentFile, async (request, response) => {
     if (!request.file) {
         return response.status(400).send({ status: 400, error: "No document provided." });
     }
