@@ -43,6 +43,25 @@ services:
     entrypoint: >
       /bin/bash -c "/opt/mssql-tools18/bin/sqlcmd -S mssql -U sa -P '${MSSQL_PASSWORD}' -C -i /init.sql && echo 'Database SQL Server inizializzato'"
 
+  pandoc:
+    # Immagine ufficiale di pandoc, avviata in modalità server (API HTTP).
+    # Raggiungibile solo dalla rete interna di compose: http://pandoc:3030
+    image: pandoc/core:3.14
+    container_name: cnouleg-pandoc
+    restart: unless-stopped
+    entrypoint: ["pandoc-server"]
+    command: ["--port", "3030", "--timeout", "60"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3030/version"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   app:
     build: .
     container_name: cnouleg-api
@@ -51,6 +70,8 @@ services:
       - "443:443"
     env_file:
       - .env
+    environment:
+      PANDOC_URL: "http://pandoc:3030"
     command: ["npx", "nodemon", "--legacy-watch", "index.js"]
     volumes:
       - .:/app
@@ -63,6 +84,8 @@ services:
         condition: service_healthy
       mssql-init:
         condition: service_completed_successfully
+      pandoc:
+        condition: service_healthy
 
 volumes:
   mongodb_data:
