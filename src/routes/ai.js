@@ -16,11 +16,11 @@ const PDF_MAX_PAGES = 10;
 const PDF_MAX_BYTES = 14 * 1024 * 1024;
 
 router.post("/api/gemini", authenticateToken, uploadGeminiImages, async (request, response) => {
-    if (!request.files || request.files.length === 0) {
+    if (!request.geminiImages || request.geminiImages.length === 0) {
         return response.status(400).send({ status: 400, error: "No image file provided." });
     }
 
-    await respondWithKeepAlive(request, response, () => transcribeImages(request.files));
+    await respondWithKeepAlive(request, response, () => transcribeImages(request.geminiImages));
 });
 
 // Converte un PDF in Markdown con Gemini (max PDF_MAX_PAGES pagine)

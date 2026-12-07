@@ -10,6 +10,14 @@ export class InvalidImageError extends Error { }
 
 const isPixelLimitError = (err) => /pixel limit/i.test(err.message);
 
+/** Fattore di riduzione (≤ 1) per stare entro i pixel e il lato massimi */
+function scaleToFit(width, height, { maxPixels, maxSide }) {
+    return Math.min(1, Math.sqrt(maxPixels / (width * height)), maxSide / Math.max(width, height));
+}
+
+/** Dimensioni dopo l'orientamento EXIF (le foto in verticale hanno larghezza e altezza scambiate) */
+const orientedSize = (metadata) => metadata.autoOrient ?? metadata;
+
 // ---------------------------------------------------------------------------
 // Immagini di profilo: il client le ritaglia già a 256×256, ma il server non si fida
 // e le rielabora con sharp prima di salvarle (dimensione, formato e metadati garantiti)
@@ -94,13 +102,8 @@ export async function compressNoteImage(file, usedNames) {
     }
     if (NOTE_IMAGE_KEEP_FORMATS.has(metadata.format)) return;
 
-    // Dimensioni dopo l'orientamento EXIF (le foto in verticale hanno larghezza e altezza scambiate)
-    const { width, height } = metadata.autoOrient ?? metadata;
-    const scale = Math.min(
-        1,
-        Math.sqrt(options.maxPixels / (width * height)),
-        options.maxSide / Math.max(width, height)
-    );
+    const { width, height } = orientedSize(metadata);
+    const scale = scaleToFit(width, height, options);
     const resize = scale < 1;
     if (!resize && (file.size <= options.keepBelowBytes || NOTE_IMAGE_COMPACT_FORMATS.has(metadata.format))) return;
 
@@ -131,6 +134,63 @@ export async function compressNoteImage(file, usedNames) {
     file.originalname = name;
     file.path = path.join(file.destination, name);
     file.size = output.length;
+}
+
+// ---------------------------------------------------------------------------
+// Foto di appunti da trascrivere con Gemini
+// ---------------------------------------------------------------------------
+
+/**
+ * Gemini 3 assegna a ogni immagine un budget fisso di token (1120 con media_resolution
+ * "high", il default) e la riduce da solo: oltre ~2-3 MP i pixel in più non vengono
+ * usati, allungano solo l'upload e rischiano di superare il limite di 20 MB per richiesta.
+ * - fino a ~5 MP: il doppio di quanto serve a "high", margine anche per "ultra_high";
+ * - JPEG qualità 90: la scrittura a mano ha tratti sottili, meglio pochi artefatti;
+ * - orientamento EXIF applicato (le foto arrivano dritte) e metadati rimossi (GPS compreso).
+ */
+const GEMINI_IMAGE = {
+    maxPixels: 5_000_000,
+    maxSide: 8192,
+    quality: 90,
+};
+// Pixel massimi in ingresso, come per gli allegati delle note
+export const GEMINI_IMAGE_MAX_INPUT_PIXELS = 200_000_000;
+
+/**
+ * Prepara una foto (file di multer in memoria) per Gemini: { data, mimeType }.
+ * Le HEIC/HEIF degli iPhone, che sharp non sa decodificare ma Gemini accetta,
+ * vengono inviate così come sono. Lancia ImageTooLargeError oltre
+ * GEMINI_IMAGE_MAX_INPUT_PIXELS, InvalidImageError se non è un'immagine.
+ */
+export async function prepareGeminiImage(file) {
+    const image = sharp(file.buffer, {
+        limitInputPixels: GEMINI_IMAGE_MAX_INPUT_PIXELS,
+        failOn: "error",
+        animated: false,
+    });
+    try {
+        const { width, height } = orientedSize(await image.metadata());
+        const scale = scaleToFit(width, height, GEMINI_IMAGE);
+        const data = await image
+            .rotate()
+            .resize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), { fit: "fill" })
+            .flatten({ background: "#ffffff" }) // le trasparenze diventano bianche, come il foglio
+            .jpeg({ quality: GEMINI_IMAGE.quality, mozjpeg: true }) // senza withMetadata: EXIF e GPS rimossi
+            .toBuffer();
+        return { data, mimeType: "image/jpeg" };
+    } catch (err) {
+        if (isPixelLimitError(err)) throw new ImageTooLargeError();
+        if (isHeif(file.buffer)) {
+            return { data: file.buffer, mimeType: /^image\/heif$/i.test(file.mimetype) ? "image/heif" : "image/heic" };
+        }
+        throw new InvalidImageError();
+    }
+}
+
+/** Contenitore HEIF/HEIC: "ftyp" all'offset 4 con un marchio della famiglia HEIF */
+function isHeif(buffer) {
+    if (buffer.length < 12 || buffer.toString("latin1", 4, 8) !== "ftyp") return false;
+    return /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(buffer.toString("latin1", 8, 12));
 }
 
 /** foto.HEIC compressa diventa foto.webp: il tipo servito si ricava dall'estensione */
