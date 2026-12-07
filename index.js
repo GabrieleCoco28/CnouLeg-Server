@@ -15,6 +15,7 @@ import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import { setServers } from "node:dns/promises";
 import { PDFDocument } from "pdf-lib";
+import sharp from "sharp";
 
 dotenv.config();
 
@@ -117,15 +118,53 @@ const options = {
     cert: fs.readFileSync('./certs/cochome.ddns.net-chain.pem'),
 };
 
-const storageAvatars = Multer.diskStorage({
-    destination: (req, file, cb) => {
-        cb(null, 'profile_pics/');
-    },
-    filename: (req, file, cb) => {
-        cb(null, req.user.id + '.jpeg');
-    },
+// Immagini di profilo: il client le ritaglia già a 256×256, ma il server non si fida
+// e le rielabora con sharp prima di salvarle (dimensione, formato e metadati garantiti)
+const AVATAR_SIZE = 256;
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+// Pixel massimi in ingresso (circa 6000×4000): blocca le immagini "bomba" che,
+// pur pesando poco come file, occuperebbero gigabyte di memoria una volta decodificate
+const AVATAR_MAX_INPUT_PIXELS = 24_000_000;
+
+const uploadAvatar = Multer({
+    storage: Multer.memoryStorage(),
+    limits: { fileSize: AVATAR_MAX_BYTES, files: 1 }
 });
-const uploadAvatar = Multer({ storage: storageAvatars });
+
+// Accetta al massimo un'immagine nel campo "avatar" e la converte in un JPEG
+// AVATAR_SIZE×AVATAR_SIZE in request.avatarJpeg; risponde 400 se il file non va bene
+const uploadAvatarImage = (request, response, next) => {
+    uploadAvatar.single("avatar")(request, response, async (err) => {
+        if (err instanceof Multer.MulterError) {
+            const error = err.code === "LIMIT_FILE_SIZE"
+                ? `Image too large: max ${AVATAR_MAX_BYTES / 1024 / 1024} MB.`
+                : err.code === "LIMIT_UNEXPECTED_FILE"
+                    ? `Unexpected field "${err.field}": send one image in the "avatar" field.`
+                    : err.message;
+            return response.status(400).send({ status: 400, error });
+        }
+        if (err) return next(err);
+        if (!request.file) return next();
+
+        try {
+            request.avatarJpeg = await sharp(request.file.buffer, {
+                limitInputPixels: AVATAR_MAX_INPUT_PIXELS,
+                animated: false // delle GIF/WebP animate tiene solo il primo fotogramma
+            })
+                .rotate() // applica l'orientamento EXIF delle foto da telefono
+                .resize(AVATAR_SIZE, AVATAR_SIZE, { fit: "cover" })
+                .flatten({ background: "#ffffff" }) // le trasparenze diventano bianche
+                .jpeg({ quality: 85, mozjpeg: true }) // senza withMetadata: EXIF e GPS vengono rimossi
+                .toBuffer();
+        } catch (sharpError) {
+            const error = /pixel limit/i.test(sharpError.message)
+                ? "Image resolution too high: max 24 megapixels."
+                : "Invalid image: send a JPEG, PNG, WebP, GIF or AVIF image.";
+            return response.status(400).send({ status: 400, error });
+        }
+        next();
+    });
+};
 
 const storageNotes = Multer.diskStorage({
     destination: (req, file, cb) => {
@@ -971,9 +1010,11 @@ app.post("/api/like/", authenticateToken, (request, response) => {
  * Put endpoints
  */
 
-app.put("/api/user", authenticateToken, uploadAvatar.single('avatar'), (request, response) => {
+app.put("/api/user", authenticateToken, uploadAvatarImage, async (request, response) => {
     const body = request.body;
-    if (!body.username || !body.birthdate) return;
+    if (!body.username || !body.birthdate) {
+        return response.status(400).send({ status: 400, error: "username and birthdate are required." });
+    }
     const update = {
         role: body.role,
         school: body.school ? body.school.trim().substring(0, 40) : "",
@@ -985,17 +1026,27 @@ app.put("/api/user", authenticateToken, uploadAvatar.single('avatar'), (request,
     // Il genere cambia solo se è uno dei valori previsti: senza, resta quello salvato
     if (["male", "female", "other"].includes(body.gender)) update.gender = body.gender;
     // L'immagine cambia solo se viene rimossa o caricata: senza avatar resta com'era
+    const avatarFile = request.user.id + '.jpeg';
     if (body.pic_deleted) update.profile_pic_url = "";
-    else if (request.file) update.profile_pic_url = request.user.id + '.jpeg';
+    else if (request.avatarJpeg) update.profile_pic_url = avatarFile;
 
-    usersCollection.updateOne({ _id: ObjectId.createFromHexString(request.user.id) }, {
-        $set: update
-    }).then(() => {
-        if (body.pic_deleted) {
-            fs.unlink('profile_pics/' + request.user.id + '.jpeg', (err) => { });
+    try {
+        // Prima il file, poi il database: profile_pic_url non punta mai a un file mancante
+        if (!body.pic_deleted && request.avatarJpeg) {
+            await fs.promises.writeFile(path.join(PROFILE_PICS_DIR, avatarFile), request.avatarJpeg);
         }
-        response.send({ status: 200 });
-    });
+        await usersCollection.updateOne({ _id: ObjectId.createFromHexString(request.user.id) }, {
+            $set: update
+        });
+    } catch (err) {
+        console.error("Aggiornamento del profilo non riuscito:", err);
+        return response.status(500).send({ status: 500, error: "Unable to update the profile." });
+    }
+
+    if (body.pic_deleted) {
+        fs.unlink(path.join(PROFILE_PICS_DIR, avatarFile), () => { });
+    }
+    response.send({ status: 200 });
 });
 
 app.put("/api/notes", authenticateToken, uploadNote.fields([{ name: 'images', maxCount: 10 }, { name: 'videos', maxCount: 5 }, { name: 'documents', maxCount: 5 }]), (request, response) => {
