@@ -1,0 +1,74 @@
+import { Router } from "express";
+import fs from "node:fs";
+import path from "node:path";
+import { ObjectId } from "mongodb";
+import { PROFILE_PICS_DIR } from "../config.js";
+import { usersCollection } from "../db/mongo.js";
+import { authenticateToken } from "../middleware/auth.js";
+import { uploadAvatarImage } from "../middleware/uploads.js";
+
+// Profili utente: elenco pubblico e modifica del proprio profilo
+const router = Router();
+
+router.get("/api/users/", async (request, response) => {
+    try {
+        const raw = request.query.include_id;
+        if (raw) {
+            // accetta array, oggetto (qs lo crea oltre 20 elementi) o stringa singola
+            const ids = Array.isArray(raw) ? raw
+                : typeof raw === "object" ? Object.values(raw)
+                : [raw];
+            const validIds = ids
+                .filter(id => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id))
+                .map(id => ObjectId.createFromHexString(id));
+            const users = await usersCollection.find({ _id: { $in: validIds } }).toArray();
+            response.send({ users });
+        } else {
+            response.send({ users: await usersCollection.find({}).toArray() });
+        }
+    } catch (err) {
+        console.error(err);
+        response.status(500).send({ error: "Errore interno" });
+    }
+});
+
+router.put("/api/user", authenticateToken, uploadAvatarImage, async (request, response) => {
+    const body = request.body;
+    if (!body.username || !body.birthdate) {
+        return response.status(400).send({ status: 400, error: "username and birthdate are required." });
+    }
+    const update = {
+        role: body.role,
+        school: body.school ? body.school.trim().substring(0, 40) : "",
+        bio: body.bio ? body.bio.trim().substring(0, 500) : "",
+        subject: body.subject ? body.subject.trim().substring(0, 40) : "",
+        birthdate: body.birthdate,
+        username: body.username.trim().substring(0, 30)
+    };
+    // Il genere cambia solo se è uno dei valori previsti: senza, resta quello salvato
+    if (["male", "female", "other"].includes(body.gender)) update.gender = body.gender;
+    // L'immagine cambia solo se viene rimossa o caricata: senza avatar resta com'era
+    const avatarFile = request.user.id + '.jpeg';
+    if (body.pic_deleted) update.profile_pic_url = "";
+    else if (request.avatarJpeg) update.profile_pic_url = avatarFile;
+
+    try {
+        // Prima il file, poi il database: profile_pic_url non punta mai a un file mancante
+        if (!body.pic_deleted && request.avatarJpeg) {
+            await fs.promises.writeFile(path.join(PROFILE_PICS_DIR, avatarFile), request.avatarJpeg);
+        }
+        await usersCollection.updateOne({ _id: ObjectId.createFromHexString(request.user.id) }, {
+            $set: update
+        });
+    } catch (err) {
+        console.error("Aggiornamento del profilo non riuscito:", err);
+        return response.status(500).send({ status: 500, error: "Unable to update the profile." });
+    }
+
+    if (body.pic_deleted) {
+        fs.unlink(path.join(PROFILE_PICS_DIR, avatarFile), () => { });
+    }
+    response.send({ status: 200 });
+});
+
+export default router;
