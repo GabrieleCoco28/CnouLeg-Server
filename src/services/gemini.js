@@ -23,14 +23,13 @@ async function generateMarkdown(systemInstruction, input) {
     return interaction.output_text;
 }
 
-// Trascrive le foto (file di multer in memoria), inviate a Gemini nell'ordine in cui sono state caricate
-export function transcribeImages(files) {
-    const images = files.map(file => ({
+// Trascrive le foto ({ data, mimeType } da prepareGeminiImage), inviate nell'ordine in cui sono state caricate
+export function transcribeImages(images) {
+    return generateMarkdown(IMAGES_SYSTEM_PROMPT, images.map(image => ({
         type: "image",
-        data: file.buffer.toString("base64"),
-        mime_type: file.mimetype
-    }));
-    return generateMarkdown(IMAGES_SYSTEM_PROMPT, images);
+        data: image.data.toString("base64"),
+        mime_type: image.mimeType
+    })));
 }
 
 // Converte un PDF (già controllato dal chiamante: firma, dimensione e pagine)

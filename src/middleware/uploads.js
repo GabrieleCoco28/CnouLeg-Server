@@ -8,9 +8,11 @@ import { CONTENT_DIR } from "../config.js";
 import {
     AVATAR_MAX_BYTES,
     AVATAR_MAX_INPUT_PIXELS,
+    GEMINI_IMAGE_MAX_INPUT_PIXELS,
     NOTE_IMAGE_MAX_INPUT_PIXELS,
     ImageTooLargeError,
     compressNoteImage,
+    prepareGeminiImage,
     toAvatarJpeg,
 } from "../services/images.js";
 
@@ -109,25 +111,55 @@ export const compressNoteImages = async (request, response, next) => {
 // ---------------------------------------------------------------------------
 
 const GEMINI_MAX_IMAGES = 4;
+// Per file: le foto vengono ridotte dal server, quindi si accettano anche gli originali dei telefoni
+const GEMINI_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+// Limite di Gemini per una richiesta con i dati inline (base64), meno 1 MB per prompt e JSON
+const GEMINI_MAX_INLINE_BYTES = 19 * 1024 * 1024;
+
 const uploadGemini = Multer({
     storage: Multer.memoryStorage(),
-    limits: { fileSize: 10 * 1024 * 1024 } // 10 MB per immagine
+    limits: { fileSize: GEMINI_MAX_IMAGE_BYTES }
 });
 
-// Accetta fino a GEMINI_MAX_IMAGES file nel campo "images" e risponde 400 se il limite viene superato
+// Accetta fino a GEMINI_MAX_IMAGES file nel campo "images", li prepara per Gemini
+// (vedi prepareGeminiImage) e li mette in request.geminiImages, nell'ordine di caricamento.
+// Risponde 400 se i file non rispettano i limiti o non sono immagini.
 export const uploadGeminiImages = (request, response, next) => {
-    uploadGemini.array("images", GEMINI_MAX_IMAGES)(request, response, (err) => {
+    uploadGemini.array("images", GEMINI_MAX_IMAGES)(request, response, async (err) => {
         if (err instanceof Multer.MulterError) {
             const error = err.code === "LIMIT_UNEXPECTED_FILE"
                 ? (err.field === "images"
                     ? `Too many images: max ${GEMINI_MAX_IMAGES} allowed.`
                     : `Unexpected field "${err.field}": send the files in the "images" field.`)
                 : err.code === "LIMIT_FILE_SIZE"
-                    ? "Image too large: max 10 MB per image."
+                    ? `Image too large: max ${GEMINI_MAX_IMAGE_BYTES / 1024 / 1024} MB per image.`
                     : err.message;
             return badRequest(response, error);
         }
-        next(err);
+        if (err) return next(err);
+
+        const images = [];
+        // Una alla volta: decodificare insieme più foto da 50 MP occuperebbe troppa memoria
+        for (const [index, file] of (request.files ?? []).entries()) {
+            try {
+                images.push(await prepareGeminiImage(file));
+            } catch (imageError) {
+                return badRequest(response, imageError instanceof ImageTooLargeError
+                    ? `Image ${index + 1} resolution too high: max ${GEMINI_IMAGE_MAX_INPUT_PIXELS / 1_000_000} megapixels.`
+                    : `Image ${index + 1} is not a valid image: send JPEG, PNG, WebP, HEIC, GIF or AVIF images.`);
+            }
+            file.buffer = null; // l'originale non serve più: libera la memoria
+        }
+
+        // Il base64 aumenta la dimensione di 4/3: le foto ridotte stanno sotto il limite,
+        // ma le HEIC inviate così come sono potrebbero superarlo
+        const inlineBytes = images.reduce((total, image) => total + Math.ceil(image.data.length / 3) * 4, 0);
+        if (inlineBytes > GEMINI_MAX_INLINE_BYTES) {
+            return badRequest(response, "Images too large in total: send fewer or smaller images.");
+        }
+
+        request.geminiImages = images;
+        next();
     });
 };
 
