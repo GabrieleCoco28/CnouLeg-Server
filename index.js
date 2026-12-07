@@ -178,6 +178,138 @@ const storageNotes = Multer.diskStorage({
 });
 const uploadNote = Multer({ storage: storageNotes });
 
+/**
+ * Compressione delle foto allegate alle note, con gli stessi compromessi del client
+ * (ATTACHMENT_COMPRESSION in image-compression.core.ts): il client di solito le manda
+ * già compresse e qui non cambia nulla, ma chi chiama l'API direttamente (o un browser
+ * che non sa comprimere) non può più salvare foto enormi.
+ * - fino a ~5 MP e 8192 px di lato: abbastanza per leggere appunti e lavagne ingranditi;
+ * - WebP qualità 82 per le foto, 90 per PNG (screenshot, schemi: il testo mostra prima gli artefatti);
+ * - restano com'erano: GIF (animazioni), SVG (vettoriali), immagini piccole (≤ 200 KB) o
+ *   già in WebP/AVIF che non vanno ridimensionate, e quelle per cui il risparmio è < 10%.
+ */
+const NOTE_IMAGE_COMPRESSION = {
+    maxPixels: 5_000_000,
+    maxSide: 8192,
+    photoQuality: 82,
+    graphicsQuality: 90,
+    keepBelowBytes: 200 * 1024,
+    minSaving: 0.1,
+};
+// Pixel massimi in ingresso (circa 200 MP, le foto più grandi dei telefoni attuali):
+// oltre, l'immagine viene rifiutata invece di occupare gigabyte di memoria
+const NOTE_IMAGE_MAX_INPUT_PIXELS = 200_000_000;
+// Formati (rilevati dal contenuto, non dall'estensione) che non si ricodificano mai
+const NOTE_IMAGE_KEEP_FORMATS = new Set(["gif", "svg"]);
+// Formati già efficienti: si ricodificano solo se vanno ridimensionati
+const NOTE_IMAGE_COMPACT_FORMATS = new Set(["webp", "heif"]);
+// Grafica: qualità più alta
+const NOTE_IMAGE_GRAPHICS_FORMATS = new Set(["png"]);
+
+class ImageTooLargeError extends Error { }
+
+/**
+ * Comprime un'immagine già salvata su disco da multer. Se conviene la sostituisce
+ * con la versione WebP (foto.jpg -> foto.webp) e aggiorna file.originalname, che
+ * è il nome registrato nella nota. Le immagini che sharp non sa leggere restano
+ * come sono. Lancia ImageTooLargeError oltre NOTE_IMAGE_MAX_INPUT_PIXELS.
+ */
+async function compressNoteImage(file, usedNames) {
+    const options = NOTE_IMAGE_COMPRESSION;
+    const input = { limitInputPixels: NOTE_IMAGE_MAX_INPUT_PIXELS, failOn: "error" };
+
+    let metadata;
+    try {
+        metadata = await sharp(file.path, input).metadata();
+    } catch (err) {
+        if (/pixel limit/i.test(err.message)) throw new ImageTooLargeError();
+        console.warn(`Immagine non riconosciuta, salvata senza compressione: ${file.originalname}`);
+        return;
+    }
+    if (NOTE_IMAGE_KEEP_FORMATS.has(metadata.format)) return;
+
+    // Dimensioni dopo l'orientamento EXIF (le foto in verticale hanno larghezza e altezza scambiate)
+    const { width, height } = metadata.autoOrient ?? metadata;
+    const scale = Math.min(
+        1,
+        Math.sqrt(options.maxPixels / (width * height)),
+        options.maxSide / Math.max(width, height)
+    );
+    const resize = scale < 1;
+    if (!resize && (file.size <= options.keepBelowBytes || NOTE_IMAGE_COMPACT_FORMATS.has(metadata.format))) return;
+
+    const quality = NOTE_IMAGE_GRAPHICS_FORMATS.has(metadata.format) ? options.graphicsQuality : options.photoQuality;
+    let output;
+    try {
+        output = await sharp(file.path, { ...input, animated: false })
+            .rotate()
+            .resize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), { fit: "fill" })
+            .webp({ quality })
+            .toBuffer();
+    } catch {
+        // Es. HEIC: sharp ne legge le dimensioni ma non sa decodificarlo
+        console.warn(`Immagine non decodificabile, salvata senza compressione: ${file.originalname}`);
+        return;
+    }
+
+    // Già ben compressa: meglio l'originale che una seconda perdita di qualità per pochi byte
+    if (!resize && output.length > file.size * (1 - options.minSaving)) return;
+
+    const name = uniqueName(webpName(file.originalname), usedNames, file.originalname);
+    await fs.promises.writeFile(path.join(file.destination, name), output);
+    if (name !== file.originalname) {
+        await fs.promises.unlink(file.path);
+        usedNames.delete(file.originalname);
+        usedNames.add(name);
+    }
+    file.originalname = name;
+    file.path = path.join(file.destination, name);
+    file.size = output.length;
+}
+
+/** foto.HEIC compressa diventa foto.webp: il tipo servito si ricava dall'estensione */
+function webpName(name) {
+    const dot = name.lastIndexOf(".");
+    return `${(dot > 0 ? name.slice(0, dot) : name) || "image"}.webp`;
+}
+
+/** Evita di sovrascrivere un altro allegato (foto.jpg e foto.png diventerebbero entrambe foto.webp) */
+function uniqueName(name, usedNames, currentName) {
+    if (name === currentName || !usedNames.has(name)) return name;
+    const dot = name.lastIndexOf(".");
+    for (let i = 1; ; i++) {
+        const candidate = `${name.slice(0, dot)}-${i}${name.slice(dot)}`;
+        if (!usedNames.has(candidate)) return candidate;
+    }
+}
+
+/**
+ * Middleware dopo uploadNote: comprime le immagini del campo "images", una alla
+ * volta per non decodificare insieme più foto enormi. Se un'immagine supera il
+ * limite di pixel la nota non viene creata e i file caricati vengono cancellati.
+ */
+const compressNoteImages = async (request, response, next) => {
+    const images = request.files?.images ?? [];
+    if (!images.length) return next();
+
+    const allFiles = Object.values(request.files).flat();
+    const usedNames = new Set(allFiles.map((file) => file.originalname));
+    try {
+        for (const image of images) await compressNoteImage(image, usedNames);
+    } catch (err) {
+        await fs.promises.rm(images[0].destination, { recursive: true, force: true });
+        if (err instanceof ImageTooLargeError) {
+            return response.status(400).send({
+                status: 400,
+                error: `Image resolution too high: max ${NOTE_IMAGE_MAX_INPUT_PIXELS / 1_000_000} megapixels.`,
+            });
+        }
+        console.error("Compressione delle immagini non riuscita:", err);
+        return response.status(500).send({ status: 500, error: "Unable to process the images." });
+    }
+    next();
+};
+
 const GEMINI_MAX_IMAGES = 4;
 const uploadGemini = Multer({
     storage: Multer.memoryStorage(),
@@ -818,7 +950,7 @@ app.post("/api/login", async (request, response) => {
     }
 });
 
-app.post("/api/notes", generateMongoDBId, authenticateToken, uploadNote.fields([{ name: 'images', maxCount: 10 }, { name: 'videos', maxCount: 5 }, { name: 'documents', maxCount: 5 }]), (request, response) => {
+app.post("/api/notes", generateMongoDBId, authenticateToken, uploadNote.fields([{ name: 'images', maxCount: 10 }, { name: 'videos', maxCount: 5 }, { name: 'documents', maxCount: 5 }]), compressNoteImages, (request, response) => {
     const body = request.body;
     if (body.markdown.trim().length < 100 || body.description.trim().length <= 0 || body.title.trim().length <= 0) return;
     const dateIso = new Date().toISOString().replace('T', ' ');
