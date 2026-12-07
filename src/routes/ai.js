@@ -1,8 +1,10 @@
 import path from "node:path";
 import { Router } from "express";
 import { PDFDocument } from "pdf-lib";
+import { NOTE_MARKDOWN_MAX_BYTES } from "../config.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadDocumentFile, uploadGeminiImages } from "../middleware/uploads.js";
+import { csvToMarkdown } from "../services/csv.js";
 import { convertPdf, transcribeImages } from "../services/gemini.js";
 import { PANDOC_INPUT_FORMATS, convertWithPandoc } from "../services/pandoc.js";
 import { respondWithKeepAlive } from "../utils/keep-alive.js";
@@ -52,7 +54,22 @@ async function convertPdfWithGemini(request, response) {
     await respondWithKeepAlive(request, response, () => convertPdf(buffer));
 }
 
-// Converte un documento in Markdown: .docx, .odt, .rtf, .epub con pandoc, .pdf con Gemini
+// Tabelle di testo convertite qui (csv.js): null = separatore da indovinare
+const CSV_FORMATS = { ".csv": null, ".tsv": "\t" };
+const SUPPORTED_EXTENSIONS = [...Object.keys(PANDOC_INPUT_FORMATS), ...Object.keys(CSV_FORMATS), ".pdf"];
+
+// Il Markdown convertito deve poter essere salvato come nota
+function sendMarkdown(response, markdown) {
+    if (Buffer.byteLength(markdown) > NOTE_MARKDOWN_MAX_BYTES) {
+        return response.status(400).send({
+            status: 400,
+            error: "Converted document too long: max 1 MB of Markdown, split the file into smaller parts."
+        });
+    }
+    response.send({ status: 200, response: markdown });
+}
+
+// Converte un documento in Markdown: .pdf con Gemini, .csv e .tsv qui, gli altri con pandoc
 router.post("/api/convert", authenticateToken, uploadDocumentFile, async (request, response) => {
     if (!request.file) {
         return response.status(400).send({ status: 400, error: "No document provided." });
@@ -62,12 +79,15 @@ router.post("/api/convert", authenticateToken, uploadDocumentFile, async (reques
     if (extension === ".pdf") {
         return convertPdfWithGemini(request, response);
     }
+    if (Object.hasOwn(CSV_FORMATS, extension)) {
+        return sendMarkdown(response, csvToMarkdown(request.file.buffer, CSV_FORMATS[extension]));
+    }
 
-    const format = PANDOC_INPUT_FORMATS[extension];
+    const format = Object.hasOwn(PANDOC_INPUT_FORMATS, extension) ? PANDOC_INPUT_FORMATS[extension] : null;
     if (!format) {
         return response.status(400).send({
             status: 400,
-            error: `Unsupported format: allowed ${[...Object.keys(PANDOC_INPUT_FORMATS), ".pdf"].join(", ")}.`
+            error: `Unsupported format: allowed ${SUPPORTED_EXTENSIONS.join(", ")}.`
         });
     }
 
@@ -76,7 +96,7 @@ router.post("/api/convert", authenticateToken, uploadDocumentFile, async (reques
         if (result.error) {
             return response.status(422).send({ status: 422, error: `Conversion failed: ${result.error}` });
         }
-        response.send({ status: 200, response: result.output });
+        sendMarkdown(response, result.output);
     } catch (error) {
         console.error("Errore pandoc:", error);
         response.status(502).send({ status: 502, error: "Conversion service unavailable." });

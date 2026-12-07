@@ -9,3 +9,8 @@ export const CONTENT_DIR = path.join(ROOT_DIR, "content");
 export const CERTS_DIR = path.join(ROOT_DIR, "certs");
 
 export const HTTPS_PORT = 443;
+
+// Dimensione massima del Markdown di una nota: è il limite di multer per un campo
+// del form (fieldSize, 1 MB). Lo usa anche /api/convert per non restituire
+// documenti che poi non si potrebbero salvare.
+export const NOTE_MARKDOWN_MAX_BYTES = 1024 * 1024;

@@ -4,12 +4,22 @@ const PANDOC_URL = process.env.PANDOC_URL || "http://pandoc:3030";
 // Formato di output: Markdown in stile GitHub, senza HTML grezzo e con la matematica come $...$
 const PANDOC_OUTPUT_FORMAT = "gfm-raw_html-tex_math_gfm+tex_math_dollars";
 // Formati accettati: estensione -> formato di input di pandoc.
-// I formati binari (zip) vanno inviati a pandoc-server in base64, l'RTF come testo.
+// I formati binari (zip) vanno inviati a pandoc-server in base64, quelli di testo così come sono.
 export const PANDOC_INPUT_FORMATS = {
     ".docx": { from: "docx", binary: true },
     ".odt": { from: "odt", binary: true },
     ".epub": { from: "epub", binary: true },
     ".rtf": { from: "rtf", binary: false },
+    // Excel: ogni foglio diventa un titolo seguito da una tabella
+    ".xlsx": { from: "xlsx", binary: true },
+    // PowerPoint: ogni slide diventa un titolo con il suo testo
+    ".pptx": { from: "pptx", binary: true },
+    // Notebook Jupyter: celle Markdown, codice e output testuali
+    ".ipynb": { from: "ipynb", binary: false },
+    // LaTeX: le formule restano $...$
+    ".tex": { from: "latex", binary: false },
+    // Typst: le formule vengono convertite in LaTeX ($...$)
+    ".typ": { from: "typst", binary: false },
 };
 
 /**

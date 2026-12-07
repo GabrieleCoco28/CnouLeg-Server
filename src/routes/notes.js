@@ -6,6 +6,7 @@ import { CONTENT_DIR } from "../config.js";
 import { notesCollection, commentsCollection, ratingsCollection, likesCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { generateMongoDBId, uploadNoteFiles, compressNoteImages } from "../middleware/uploads.js";
+import { sanitizeNoteMarkdown } from "../middleware/sanitize-markdown.js";
 
 // Note: ricerca, creazione (con gli allegati), modifica ed eliminazione
 const router = Router();
@@ -41,7 +42,7 @@ router.get("/api/notes/", (request, response) => {
     }
 });
 
-router.post("/api/notes", generateMongoDBId, authenticateToken, uploadNoteFiles, compressNoteImages, (request, response) => {
+router.post("/api/notes", generateMongoDBId, authenticateToken, uploadNoteFiles, sanitizeNoteMarkdown, compressNoteImages, (request, response) => {
     const body = request.body;
     if (body.markdown.trim().length < 100 || body.description.trim().length <= 0 || body.title.trim().length <= 0) return;
     const dateIso = new Date().toISOString().replace('T', ' ');
@@ -83,7 +84,7 @@ router.post("/api/notes", generateMongoDBId, authenticateToken, uploadNoteFiles,
     });
 });
 
-router.put("/api/notes", authenticateToken, uploadNoteFiles, (request, response) => {
+router.put("/api/notes", authenticateToken, uploadNoteFiles, sanitizeNoteMarkdown, (request, response) => {
     const body = request.body;
     const dateIso = new Date().toISOString().replace('T', ' ');
     notesCollection.findOne({ _id: ObjectId.createFromHexString(body.note_id) }).then(v => {

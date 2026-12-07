@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Multer from "multer";
 import { ObjectId } from "mongodb";
-import { CONTENT_DIR } from "../config.js";
+import { CONTENT_DIR, NOTE_MARKDOWN_MAX_BYTES } from "../config.js";
 import {
     AVATAR_MAX_BYTES,
     AVATAR_MAX_INPUT_PIXELS,
@@ -74,7 +74,7 @@ const storageNotes = Multer.diskStorage({
         cb(null, file.originalname);
     },
 });
-const uploadNote = Multer({ storage: storageNotes });
+const uploadNote = Multer({ storage: storageNotes, limits: { fieldSize: NOTE_MARKDOWN_MAX_BYTES } });
 
 export const uploadNoteFiles = uploadNote.fields([
     { name: 'images', maxCount: 10 },
