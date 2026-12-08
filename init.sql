@@ -16,3 +16,13 @@ BEGIN
     );
 END
 GO
+
+-- Versione dei token dell'account: è dentro il JWT e authenticateToken la confronta
+-- con questa. Cambiando la password viene incrementata, così i token emessi prima
+-- (le altre sessioni) smettono di funzionare. Aggiunta anche ai database esistenti.
+IF COL_LENGTH(N'dbo.users', N'token_version') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[users]
+        ADD [token_version] INT NOT NULL CONSTRAINT [DF_users_token_version] DEFAULT 0;
+END
+GO
