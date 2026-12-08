@@ -1,10 +1,20 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
-import { commentsCollection } from "../db/mongo.js";
+import { commentsCollection, notesCollection } from "../db/mongo.js";
 import { authenticateToken, authenticateTokenOptional } from "../middleware/auth.js";
+import { deleteComment, findCommentNoteId } from "../services/comments.js";
+import { parseObjectId } from "../utils/object-id.js";
 
 // Commenti delle note e risposte ai commenti
 const router = Router();
+
+// L'utente è l'autore della nota a cui appartiene il commento?
+async function isNoteAuthor(comment, userId) {
+    const noteId = await findCommentNoteId(comment);
+    if (!noteId) return false;
+    const note = await notesCollection.findOne({ _id: noteId }, { projection: { author_id: 1 } });
+    return note?.author_id.toString() === userId;
+}
 
 router.get("/api/comments/", authenticateTokenOptional, (request, response) => {
     if (request.query.post_id) {
@@ -122,6 +132,29 @@ router.post("/api/comments", authenticateToken, (request, response) => {
             response.send({ insertedId: v.insertedId, uploadDate: comment.date });
         });
     }
+});
+
+// Elimina un commento: un commento principale insieme a tutte le sue risposte, una risposta
+// da sola. Può farlo chi ha scritto il commento o l'autore della nota. Body: { comment_id }
+router.delete("/api/comments", authenticateToken, async (request, response) => {
+    const commentId = parseObjectId(request.body?.comment_id);
+    if (!commentId) {
+        return response.status(400).send({ status: 400, error: "Invalid comment id." });
+    }
+
+    const comment = await commentsCollection.findOne({ _id: commentId });
+    if (!comment) {
+        return response.status(404).send({ status: 404, error: "Comment not found." });
+    }
+    if (comment.user_id.toString() !== request.user.id && !(await isNoteAuthor(comment, request.user.id))) {
+        return response.status(403).send({
+            status: 403,
+            error: "You can only delete your own comments or comments on your notes."
+        });
+    }
+
+    const deleted = await deleteComment(comment);
+    response.send({ status: 200, deleted });
 });
 
 export default router;

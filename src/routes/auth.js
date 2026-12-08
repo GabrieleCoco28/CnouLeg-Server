@@ -2,7 +2,7 @@ import { Router } from "express";
 import sql from "mssql";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken, generateAccessToken } from "../middleware/auth.js";
-import { hashPassword } from "../utils/password.js";
+import { hashPassword, verifyPassword } from "../utils/password.js";
 
 // Account: registrazione, login e verifica di token ed email (credenziali in MSSQL, profilo in MongoDB)
 const router = Router();
@@ -40,6 +40,8 @@ router.post("/api/user", async (request, response) => {
     }
     let insertedId;
     try {
+        // Prima l'hash (bcrypt è lento): se fallisce non resta un profilo senza credenziali
+        const passwordHash = await hashPassword(body.password);
         insertedId = (await usersCollection.insertOne({
             username: body.username.trim().substring(0, 30),
             birthdate: body.birthdate,
@@ -54,7 +56,7 @@ router.post("/api/user", async (request, response) => {
         const result = await new sql.Request()
             .input("id", sql.VarChar(50), insertedId.toString())
             .input("email", sql.NVarChar(255), email)
-            .input("hash", sql.VarChar(128), hashPassword(body.password))
+            .input("hash", sql.VarChar(128), passwordHash)
             .query("INSERT INTO users (_id, email, hash_password) VALUES (@id, @email, @hash)");
         response.send({ insertedId, result: result.output });
     } catch (err) {
@@ -79,7 +81,7 @@ router.post("/api/login", async (request, response) => {
             .input("email", sql.NVarChar(255), email)
             .query("SELECT _id, hash_password FROM users WHERE email = @email");
         if (result.recordset.length > 0) {
-            if (result.recordset[0].hash_password === hashPassword(request.body.password)) {
+            if (await verifyPassword(request.body.password, result.recordset[0].hash_password)) {
                 const token = generateAccessToken(result.recordset[0]._id);
                 response.json({ token });
             } else

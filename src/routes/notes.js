@@ -1,12 +1,11 @@
 import { Router } from "express";
-import fs from "node:fs";
-import path from "node:path";
 import { ObjectId } from "mongodb";
-import { CONTENT_DIR } from "../config.js";
-import { notesCollection, commentsCollection, ratingsCollection, likesCollection } from "../db/mongo.js";
+import { notesCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { generateMongoDBId, uploadNoteFiles, compressNoteImages } from "../middleware/uploads.js";
 import { sanitizeNoteMarkdown } from "../middleware/sanitize-markdown.js";
+import { deleteNote } from "../services/notes.js";
+import { parseObjectId } from "../utils/object-id.js";
 
 // Note: ricerca, creazione (con gli allegati), modifica ed eliminazione
 const router = Router();
@@ -107,32 +106,23 @@ router.put("/api/notes", authenticateToken, uploadNoteFiles, sanitizeNoteMarkdow
     });
 });
 
-router.delete("/api/notes", authenticateToken, (request, response) => {
-    const body = request.body;
-    notesCollection.findOne({ _id: ObjectId.createFromHexString(body.note_id) }).then(note => {
-        if (request.user.id === note.author_id.toString()) {
-            notesCollection.deleteOne({ _id: ObjectId.createFromHexString(body.note_id) });
-            ratingsCollection.deleteMany({ note_id: ObjectId.createFromHexString(body.note_id) });
-            fs.rmSync(path.join(CONTENT_DIR, body.note_id), { recursive: true, force: true });
-            commentsCollection.find({ post_id: note._id }).toArray({}).then(comments => {
-                comments.map(async (comment) => {
-                    if (comment.has_children) {
-                        await commentsCollection.deleteOne({ post_id: note._id });
-                        await likesCollection.deleteMany({ comment_id: comment._id });
-                        const subCommentArray = await commentsCollection.find({ parent_id: comment._id }).toArray({});
-                        subCommentArray.map(async (subComment) => {
-                            await likesCollection.deleteMany({ comment_id: subComment._id });
-                        });
-                        await commentsCollection.deleteMany({ parent_id: comment._id });
-                    } else {
-                        await commentsCollection.deleteOne({ post_id: note._id });
-                        await likesCollection.deleteMany({ comment_id: comment._id });
-                    }
-                });
-                response.send({ status: 200 });
-            });
-        }
-    });
+// Elimina una nota dell'utente con valutazioni, commenti (e i loro like) e allegati. Body: { note_id }
+router.delete("/api/notes", authenticateToken, async (request, response) => {
+    const noteId = parseObjectId(request.body?.note_id);
+    if (!noteId) {
+        return response.status(400).send({ status: 400, error: "Invalid note id." });
+    }
+
+    const note = await notesCollection.findOne({ _id: noteId });
+    if (!note) {
+        return response.status(404).send({ status: 404, error: "Note not found." });
+    }
+    if (note.author_id.toString() !== request.user.id) {
+        return response.status(403).send({ status: 403, error: "You can only delete your own notes." });
+    }
+
+    await deleteNote(noteId);
+    response.send({ status: 200 });
 });
 
 export default router;
