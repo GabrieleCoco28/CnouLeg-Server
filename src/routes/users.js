@@ -2,12 +2,15 @@ import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { ObjectId } from "mongodb";
+import sql from "mssql";
 import { PROFILE_PICS_DIR } from "../config.js";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadAvatarImage } from "../middleware/uploads.js";
+import { deleteUserData } from "../services/accounts.js";
+import { parseObjectId } from "../utils/object-id.js";
 
-// Profili utente: elenco pubblico e modifica del proprio profilo
+// Profili utente: elenco pubblico, modifica ed eliminazione del proprio profilo
 const router = Router();
 
 router.get("/api/users/", async (request, response) => {
@@ -69,6 +72,30 @@ router.put("/api/user", authenticateToken, uploadAvatarImage, async (request, re
         fs.unlink(path.join(PROFILE_PICS_DIR, avatarFile), () => { });
     }
     response.send({ status: 200 });
+});
+
+// Elimina il proprio account: note (con valutazioni, commenti e allegati), commenti,
+// like e valutazioni date, immagine e profilo in MongoDB, poi le credenziali in MSSQL.
+// Basta la sessione: authenticateToken controlla già che l'account esista ancora.
+// MongoDB e MSSQL non hanno una transazione comune: le credenziali si cancellano per
+// ultime, così se qualcosa fallisce l'utente può ancora autenticarsi e riprovare
+// (ogni passaggio si può ripetere).
+router.delete("/api/user", authenticateToken, async (request, response) => {
+    const userId = parseObjectId(request.user.id);
+    if (!userId) {
+        return response.status(400).send({ status: 400, error: "Invalid user id." });
+    }
+
+    try {
+        const deleted = await deleteUserData(userId);
+        await new sql.Request()
+            .input("id", sql.VarChar(50), request.user.id)
+            .query("DELETE FROM users WHERE _id = @id");
+        response.send({ status: 200, deleted });
+    } catch (err) {
+        console.error("Eliminazione dell'account non riuscita:", err);
+        response.status(500).send({ status: 500, error: "Unable to delete the account." });
+    }
 });
 
 export default router;

@@ -1,10 +1,19 @@
-import jsSha512 from "js-sha512";
+import bcrypt from "bcryptjs";
 
-// Estrae sha512 in modo sicuro dall'export CommonJS del pacchetto
-const sha512 = jsSha512.sha512 || jsSha512;
+// Hash delle password con bcrypt (colonna hash_password in MSSQL, 60 caratteri).
+// Il sale è casuale per ogni hash ed è salvato dentro l'hash stesso, insieme al costo.
+// bcrypt considera solo i primi 72 byte della password.
 
-// Hash salvato in MSSQL (colonna hash_password). SHA-512 semplice, senza sale:
-// passare a bcrypt/argon2 richiederà di aggiornare gli hash esistenti al login
+// Costo 12 = 2^12 iterazioni: circa 0,2-0,3 s per hash, abbastanza lento per un attacco
+// a forza bruta e accettabile per login e registrazione
+const BCRYPT_COST = 12;
+
+/** Hash bcrypt della password, con un sale nuovo */
 export function hashPassword(password) {
-    return sha512(password);
+    return bcrypt.hash(password, BCRYPT_COST);
+}
+
+/** true se la password corrisponde all'hash salvato */
+export function verifyPassword(password, hash) {
+    return bcrypt.compare(password, hash);
 }
