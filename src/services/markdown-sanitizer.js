@@ -387,6 +387,103 @@ function applyEdits(markdown, edits) {
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Riferimenti agli allegati
+// ---------------------------------------------------------------------------
+
+// Destinazione dopo "](" in un link o un'immagine: <con spazi> oppure senza spazi, con
+// parentesi bilanciate. Dopo "]:" in una definizione: <con spazi> oppure senza spazi
+const INLINE_DESTINATION = /\]\(\s*(<[^<>\n]*>|[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)/g;
+const DEF_DESTINATION = /\]:\s*(<[^<>\n]*>|\S+)/;
+
+/**
+ * Nome dell'allegato scritto in una destinazione, come lo legge il client: senza <>,
+ * senza gli escape del markdown, decodificato (se la codifica è valida) e senza "./".
+ */
+function referencedName(destination) {
+    let name = destination.startsWith("<") && destination.endsWith(">") ? destination.slice(1, -1) : destination;
+    name = name.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+    try {
+        name = decodeURIComponent(name);
+    } catch {
+        // codifica non valida: vale il testo così com'è
+    }
+    return name.startsWith("./") ? name.slice(2) : name;
+}
+
+/**
+ * Nome di un allegato come destinazione nel markdown, come lo scrive il client:
+ * encodeURIComponent più le parentesi, che altrimenti chiuderebbero il link
+ */
+export function attachmentReference(name) {
+    return encodeURIComponent(name).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/** Sostituisce nel raw la destinazione trovata da match con il nome finale (o lo lascia com'è) */
+function replaceDestination(raw, match, renames) {
+    const finalName = renames.get(referencedName(match[1]));
+    if (finalName === undefined) return raw;
+    const start = match.index + match[0].length - match[1].length;
+    return raw.slice(0, start) + attachmentReference(finalName) + raw.slice(start + match[1].length);
+}
+
+/**
+ * Raw di un link o di un'immagine con la destinazione riscritta. La destinazione del
+ * token è l'ultima: prima, nel testo di un link, possono esserci delle immagini
+ * ([![a](foto.jpg)](foto.jpg)), che vengono riscritte per prime con la loro regola.
+ */
+function renameInlineReference(token, renames) {
+    let raw = token.raw;
+    if (token.type === "link") {
+        let cursor = 0;
+        marked.walkTokens(token.tokens ?? [], (child) => {
+            if (child.type !== "image") return;
+            const at = raw.indexOf(child.raw, cursor);
+            if (at === -1) return;
+            const renamed = renameInlineReference(child, renames);
+            raw = raw.slice(0, at) + renamed + raw.slice(at + child.raw.length);
+            cursor = at + renamed.length;
+        });
+    }
+    const matches = [...raw.matchAll(INLINE_DESTINATION)];
+    if (matches.length === 0) return raw; // riferimento ([a][r]) o link automatico
+    return replaceDestination(raw, matches.at(-1), renames);
+}
+
+/**
+ * Riscrive nel markdown i riferimenti agli allegati salvati con un nome diverso da quello
+ * ricevuto. renames: Map nome ricevuto -> nome finale, solo per i nomi non ambigui (vedi
+ * services/note-attachments.js). Vale per immagini (![a](nome)), link ([a](nome)) e
+ * definizioni ([r]: nome), con la destinazione scritta in qualsiasi forma (nome codificato,
+ * ./nome, <nome>); il codice non viene toccato, l'HTML grezzo (<img src>) nemmeno.
+ *
+ * Cambia solo la destinazione, scritta come attachmentReference(nome finale): testo
+ * alternativo, titolo e formattazione restano identici. Se non c'è niente da cambiare
+ * restituisce il testo così com'è. Il risultato resta sicuro anche dopo la sanitizzazione:
+ * il nome inserito è codificato e non contiene né HTML né parentesi.
+ */
+export function renameAttachmentReferences(markdown, renames) {
+    if (typeof markdown !== "string" || markdown === "" || renames.size === 0) return markdown;
+
+    const current = markdown.replace(/\r\n?/g, "\n");
+    const tokens = marked.lexer(trimIndentation(current));
+    const edits = [];
+    const handled = new Set(); // immagini dentro un link, già riscritte con il link
+    marked.walkTokens(tokens, (token) => {
+        if (handled.has(token)) return;
+        let replacement = token.raw;
+        if (token.type === "image" || token.type === "link") {
+            replacement = renameInlineReference(token, renames);
+            marked.walkTokens(token.tokens ?? [], (child) => handled.add(child));
+        } else if (token.type === "def") {
+            const match = token.raw.match(DEF_DESTINATION);
+            if (match) replacement = replaceDestination(token.raw, match, renames);
+        }
+        if (replacement !== token.raw) edits.push({ raw: token.raw, replacement });
+    });
+    return edits.length === 0 ? markdown : applyEdits(current, edits);
+}
+
 const MAX_PASSES = 4;
 
 /**

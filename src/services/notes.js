@@ -1,4 +1,4 @@
-// Eliminazione delle note, usata da DELETE /api/notes e dall'eliminazione dell'account
+// Eliminazione delle note (usata da DELETE /api/notes e dall'eliminazione dell'account)
 import fs from "node:fs";
 import path from "node:path";
 import { CONTENT_DIR } from "../config.js";
@@ -14,4 +14,10 @@ export async function deleteNote(noteId) {
     await ratingsCollection.deleteMany({ note_id: noteId });
     await deleteNoteComments(noteId);
     await fs.promises.rm(path.join(CONTENT_DIR, noteId.toHexString()), { recursive: true, force: true });
+}
+
+// Data nel formato delle note: "2026-12-08 10:15:00"
+export function currentTimestamp() {
+    const dateIso = new Date().toISOString().replace('T', ' ');
+    return dateIso.substring(0, dateIso.lastIndexOf('.'));
 }

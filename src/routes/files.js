@@ -7,10 +7,11 @@ import { resolveWithin } from "../utils/paths.js";
 // File serviti al client: immagini di profilo e allegati delle note
 const router = Router();
 
-// Tipi che il browser potrebbe eseguire sullo stesso dominio (rischio XSS): vanno forzati in download
-const EXECUTABLE_MIME_TYPES = new Set([
-    "text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"
-]);
+// Tipi che il browser eseguirebbe come pagine sul dominio dell'API (rischio XSS): sempre scaricati
+const DOWNLOAD_ONLY_MIME_TYPES = new Set(["text/html", "application/xhtml+xml", "application/xml", "text/xml"]);
+// Gli SVG si mostrano come immagini (anche nel testo delle note), ma senza script: anche
+// aprendo il file direttamente, la CSP con sandbox non lascia eseguire niente
+const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 router.get("/profile_pics/*path", (request, response) => {
     const filePath = resolveWithin(PROFILE_PICS_DIR, request.path.slice("/profile_pics/".length));
@@ -47,49 +48,20 @@ router.get("/content/*path", (request, response) => {
     }
 
     const mimeType = mime.lookup(filePath) || "application/octet-stream";
-    response.set('X-Content-Type-Options', 'nosniff');
-
-    // File che il browser potrebbe eseguire (HTML, SVG, XML): forzane il download invece di mostrarli inline
-    if (EXECUTABLE_MIME_TYPES.has(mimeType)) {
-        response.set('Content-Type', 'application/octet-stream');
-        response.set('Content-Disposition', 'attachment');
-        return response.send(fs.readFileSync(filePath));
-    }
-
-    if (mimeType.split("/")[0] === "video") {
-        const stat = fs.statSync(filePath);
-        const fileSize = stat.size;
-        const range = request.headers.range;
-        if (range) {
-            const parts = range.replace(/bytes=/, '').split('-');
-            const start = parseInt(parts[0], 10);
-            const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-            const chunkSize = end - start + 1;
-            const file = fs.createReadStream(filePath, { start, end });
-            const head = {
-                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                'Accept-Ranges': 'bytes',
-                'Content-Length': chunkSize,
-                'Content-Type': mimeType,
-            };
-
-            response.writeHead(206, head);
-            file.pipe(response);
-        } else {
-            const head = {
-                'Content-Length': fileSize,
-                'Content-Type': mimeType,
-            };
-
-            response.writeHead(200, head);
-            fs.createReadStream(filePath).pipe(response);
-        }
+    response.set("X-Content-Type-Options", "nosniff");
+    if (DOWNLOAD_ONLY_MIME_TYPES.has(mimeType)) {
+        response.set("Content-Type", "application/octet-stream");
+        response.set("Content-Disposition", "attachment");
     } else {
-        const fileContent = fs.readFileSync(filePath);
-        return response.header({
-            'Content-Type': mimeType
-        }).send(fileContent);
+        response.set("Content-Type", mimeType);
+        if (mimeType === "image/svg+xml") response.set("Content-Security-Policy", SVG_CONTENT_SECURITY_POLICY);
     }
+
+    // sendFile gestisce ETag e Last-Modified (304 se il file non è cambiato) e le richieste
+    // Range dei video. Il Content-Type impostato sopra non viene sostituito
+    response.sendFile(filePath, { dotfiles: "allow" }, (err) => {
+        if (err && !response.headersSent) response.status(err.status ?? 500).end();
+    });
 });
 
 export default router;
