@@ -57,7 +57,7 @@ router.post("/api/user", async (request, response) => {
         const result = await new sql.Request()
             .input("id", sql.VarChar(50), insertedId.toString())
             .input("email", sql.NVarChar(255), email)
-            .input("hash", sql.VarChar(128), passwordHash)
+            .input("hash", sql.VarChar(60), passwordHash)
             .query("INSERT INTO users (_id, email, hash_password) VALUES (@id, @email, @hash)");
         response.send({ insertedId, result: result.output });
     } catch (err) {
@@ -125,7 +125,7 @@ router.put("/api/user/password", authenticateToken, async (request, response) =>
 
         const result = await new sql.Request()
             .input("id", sql.VarChar(50), request.user.id)
-            .input("hash", sql.VarChar(128), await hashPassword(newPassword))
+            .input("hash", sql.VarChar(60), await hashPassword(newPassword))
             .query(`UPDATE users SET hash_password = @hash, token_version = token_version + 1
                     OUTPUT inserted.token_version WHERE _id = @id`);
         const token = generateAccessToken(request.user.id, result.recordset[0].token_version);

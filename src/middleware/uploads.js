@@ -1,20 +1,19 @@
 // Ricezione dei file (multer) per ogni endpoint che li accetta.
 // Ogni middleware risponde 400 con { status, error } se l'upload non rispetta i limiti.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import Multer from "multer";
-import { ObjectId } from "mongodb";
-import { CONTENT_DIR, NOTE_MARKDOWN_MAX_BYTES } from "../config.js";
+import { NOTE_MARKDOWN_MAX_BYTES } from "../config.js";
 import {
     AVATAR_MAX_BYTES,
     AVATAR_MAX_INPUT_PIXELS,
     GEMINI_IMAGE_MAX_INPUT_PIXELS,
-    NOTE_IMAGE_MAX_INPUT_PIXELS,
     ImageTooLargeError,
-    compressNoteImage,
     prepareGeminiImage,
     toAvatarJpeg,
 } from "../services/images.js";
+import { NOTE_ATTACHMENT_FIELDS } from "../services/note-attachments.js";
 
 const badRequest = (response, error) => response.status(400).send({ status: 400, error });
 
@@ -54,57 +53,42 @@ export const uploadAvatarImage = (request, response, next) => {
 };
 
 // ---------------------------------------------------------------------------
-// Allegati delle note (POST e PUT /api/notes): salvati in content/<id della nota>/
+// Allegati delle note (POST e PUT /api/notes)
 // ---------------------------------------------------------------------------
 
-// Genera l'id della nuova nota prima dell'upload: serve a multer per scegliere la cartella
-export function generateMongoDBId(req, res, next) {
-    req.generated_id = new ObjectId();
-    next();
+// I file arrivano in una cartella temporanea, mai in quella della nota: li sposta la route,
+// solo dopo aver controllato tutto (vedi services/note-attachments.js)
+const UPLOAD_TMP_DIR = path.join(os.tmpdir(), "cnouleg-uploads");
+fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+
+const NOTE_FILE_FIELDS = Object.entries(NOTE_ATTACHMENT_FIELDS).map(([name, { max }]) => ({ name, maxCount: max }));
+const uploadNote = Multer({ dest: UPLOAD_TMP_DIR, limits: { fieldSize: NOTE_MARKDOWN_MAX_BYTES } });
+
+/** Messaggio per un errore di multer sui file di una nota */
+function noteUploadError(err) {
+    if (err.code === "LIMIT_UNEXPECTED_FILE") {
+        const field = NOTE_ATTACHMENT_FIELDS[err.field];
+        return field
+            ? `Too many ${err.field}: the maximum is ${field.max}.`
+            : `Unexpected field "${err.field}": send files in the images, videos or documents field.`;
+    }
+    return err.message;
 }
 
-const storageNotes = Multer.diskStorage({
-    destination: (req, file, cb) => {
-        const folder = path.join(CONTENT_DIR, String(req.generated_id));
-        if (!fs.existsSync(folder))
-            fs.mkdirSync(folder);
-        cb(null, folder);
-    },
-    filename: (req, file, cb) => {
-        cb(null, file.originalname);
-    },
-});
-const uploadNote = Multer({ storage: storageNotes, limits: { fieldSize: NOTE_MARKDOWN_MAX_BYTES } });
-
-export const uploadNoteFiles = uploadNote.fields([
-    { name: 'images', maxCount: 10 },
-    { name: 'videos', maxCount: 5 },
-    { name: 'documents', maxCount: 5 },
-]);
+// Risponde 400 con { status, error } per gli errori di multer (i file ricevuti li cancella multer)
+const withNoteUploadErrors = (upload) => (request, response, next) => {
+    upload(request, response, (err) => {
+        if (err instanceof Multer.MulterError) return badRequest(response, noteUploadError(err));
+        next(err);
+    });
+};
 
 /**
- * Middleware dopo uploadNoteFiles: comprime le immagini del campo "images", una alla
- * volta per non decodificare insieme più foto enormi. Se un'immagine supera il
- * limite di pixel la nota non viene creata e i file caricati vengono cancellati.
+ * Campi di testo e file di una nota (POST e PUT /api/notes): i file restano nella cartella
+ * temporanea, in request.files per campo. La route deve sempre cancellarli alla fine
+ * (removeTempFiles), anche in caso di errore.
  */
-export const compressNoteImages = async (request, response, next) => {
-    const images = request.files?.images ?? [];
-    if (!images.length) return next();
-
-    const allFiles = Object.values(request.files).flat();
-    const usedNames = new Set(allFiles.map((file) => file.originalname));
-    try {
-        for (const image of images) await compressNoteImage(image, usedNames);
-    } catch (err) {
-        await fs.promises.rm(images[0].destination, { recursive: true, force: true });
-        if (err instanceof ImageTooLargeError) {
-            return badRequest(response, `Image resolution too high: max ${NOTE_IMAGE_MAX_INPUT_PIXELS / 1_000_000} megapixels.`);
-        }
-        console.error("Compressione delle immagini non riuscita:", err);
-        return response.status(500).send({ status: 500, error: "Unable to process the images." });
-    }
-    next();
-};
+export const uploadNoteForm = withNoteUploadErrors(uploadNote.fields(NOTE_FILE_FIELDS));
 
 // ---------------------------------------------------------------------------
 // Foto di appunti da trascrivere con Gemini (POST /api/gemini)

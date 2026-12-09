@@ -12,7 +12,7 @@ BEGIN
     CREATE TABLE [dbo].[users] (
         [_id] VARCHAR(50) NOT NULL PRIMARY KEY,
         [email] NVARCHAR(255) NOT NULL UNIQUE,
-        [hash_password] VARCHAR(128) NOT NULL
+        [hash_password] VARCHAR(60) NOT NULL
     );
 END
 GO

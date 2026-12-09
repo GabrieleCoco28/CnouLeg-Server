@@ -1,6 +1,5 @@
 // Elaborazione delle immagini con sharp: immagini di profilo e foto allegate alle note
 import fs from "node:fs";
-import path from "node:path";
 import sharp from "sharp";
 
 /** L'immagine supera il limite di pixel in ingresso */
@@ -82,13 +81,14 @@ const NOTE_IMAGE_COMPACT_FORMATS = new Set(["webp", "heif"]);
 const NOTE_IMAGE_GRAPHICS_FORMATS = new Set(["png"]);
 
 /**
- * Comprime un'immagine già salvata su disco da multer. Se conviene la sostituisce
- * con la versione WebP (foto.jpg -> foto.webp) e aggiorna file.originalname, che
- * è il nome registrato nella nota. Le immagini che sharp non sa leggere restano
- * come sono. Lancia ImageTooLargeError oltre NOTE_IMAGE_MAX_INPUT_PIXELS.
- * usedNames: nomi degli altri allegati della nota, per non sovrascriverli.
+ * Comprime un'immagine salvata da multer in un file temporaneo (file.path). Se conviene
+ * la sostituisce con la versione WebP, scritta in file.path + ".webp", e aggiorna
+ * file.path e file.size; restituisce true se l'ha convertita in WebP: il nome
+ * dell'allegato va allora cambiato (vedi webpName). I nomi degli allegati li decide il
+ * chiamante. Le immagini che sharp non sa leggere restano come sono. Lancia
+ * ImageTooLargeError oltre NOTE_IMAGE_MAX_INPUT_PIXELS.
  */
-export async function compressNoteImage(file, usedNames) {
+export async function compressNoteImage(file) {
     const options = NOTE_IMAGE_COMPRESSION;
     const input = { limitInputPixels: NOTE_IMAGE_MAX_INPUT_PIXELS, failOn: "error" };
 
@@ -98,14 +98,14 @@ export async function compressNoteImage(file, usedNames) {
     } catch (err) {
         if (isPixelLimitError(err)) throw new ImageTooLargeError();
         console.warn(`Immagine non riconosciuta, salvata senza compressione: ${file.originalname}`);
-        return;
+        return false;
     }
-    if (NOTE_IMAGE_KEEP_FORMATS.has(metadata.format)) return;
+    if (NOTE_IMAGE_KEEP_FORMATS.has(metadata.format)) return false;
 
     const { width, height } = orientedSize(metadata);
     const scale = scaleToFit(width, height, options);
     const resize = scale < 1;
-    if (!resize && (file.size <= options.keepBelowBytes || NOTE_IMAGE_COMPACT_FORMATS.has(metadata.format))) return;
+    if (!resize && (file.size <= options.keepBelowBytes || NOTE_IMAGE_COMPACT_FORMATS.has(metadata.format))) return false;
 
     const quality = NOTE_IMAGE_GRAPHICS_FORMATS.has(metadata.format) ? options.graphicsQuality : options.photoQuality;
     let output;
@@ -118,22 +118,18 @@ export async function compressNoteImage(file, usedNames) {
     } catch {
         // Es. HEIC: sharp ne legge le dimensioni ma non sa decodificarlo
         console.warn(`Immagine non decodificabile, salvata senza compressione: ${file.originalname}`);
-        return;
+        return false;
     }
 
     // Già ben compressa: meglio l'originale che una seconda perdita di qualità per pochi byte
-    if (!resize && output.length > file.size * (1 - options.minSaving)) return;
+    if (!resize && output.length > file.size * (1 - options.minSaving)) return false;
 
-    const name = uniqueName(webpName(file.originalname), usedNames, file.originalname);
-    await fs.promises.writeFile(path.join(file.destination, name), output);
-    if (name !== file.originalname) {
-        await fs.promises.unlink(file.path);
-        usedNames.delete(file.originalname);
-        usedNames.add(name);
-    }
-    file.originalname = name;
-    file.path = path.join(file.destination, name);
+    const webpPath = `${file.path}.webp`;
+    await fs.promises.writeFile(webpPath, output);
+    await fs.promises.unlink(file.path);
+    file.path = webpPath;
     file.size = output.length;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -194,17 +190,7 @@ function isHeif(buffer) {
 }
 
 /** foto.HEIC compressa diventa foto.webp: il tipo servito si ricava dall'estensione */
-function webpName(name) {
+export function webpName(name) {
     const dot = name.lastIndexOf(".");
     return `${(dot > 0 ? name.slice(0, dot) : name) || "image"}.webp`;
-}
-
-/** Evita di sovrascrivere un altro allegato (foto.jpg e foto.png diventerebbero entrambe foto.webp) */
-function uniqueName(name, usedNames, currentName) {
-    if (name === currentName || !usedNames.has(name)) return name;
-    const dot = name.lastIndexOf(".");
-    for (let i = 1; ; i++) {
-        const candidate = `${name.slice(0, dot)}-${i}${name.slice(dot)}`;
-        if (!usedNames.has(candidate)) return candidate;
-    }
 }
