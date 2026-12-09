@@ -2,9 +2,11 @@
 // I commenti hanno un solo livello di risposte: un commento principale ha post_id = nota,
 // una risposta ha post_id null e parent_id = commento principale.
 import { commentsCollection, likesCollection } from "../db/mongo.js";
+import { closeReports } from "./reports.js";
 
 /**
- * Cancella i commenti che soddisfano il filtro insieme ai loro like.
+ * Cancella i commenti che soddisfano il filtro insieme ai loro like, e chiude le
+ * segnalazioni aperte su di essi.
  * Prima i like: se l'operazione si interrompe a metà, i commenti restano e
  * l'eliminazione si può ripetere senza lasciare like orfani.
  * Restituisce il numero di commenti cancellati.
@@ -14,6 +16,8 @@ async function deleteCommentsWithLikes(filter) {
     if (ids.length === 0) return 0;
     await likesCollection.deleteMany({ comment_id: { $in: ids } });
     const { deletedCount } = await commentsCollection.deleteMany({ _id: { $in: ids } });
+    // Dopo: se si interrompe prima, ripetendo l'eliminazione le segnalazioni si chiudono
+    await closeReports("comment", ids);
     return deletedCount;
 }
 
