@@ -2,6 +2,7 @@ import { Router } from "express";
 import sql from "mssql";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken, generateAccessToken } from "../middleware/auth.js";
+import { activeBan, roleName } from "../services/staff.js";
 import { hashPassword, verifyPassword } from "../utils/password.js";
 
 // Account: registrazione, login, verifica di token ed email, cambio di password ed email
@@ -29,8 +30,9 @@ router.get("/api/validate_email", async (request, response) => {
     }
 });
 
+// Sessione valida: id dell'utente e ruolo nello staff ("user", "moderator" o "admin")
 router.get("/api/auth", authenticateToken, (request, response) => {
-    response.send({ id: request.user.id });
+    response.send({ id: request.user.id, role: roleName(request.user.role) });
 });
 
 router.post("/api/user", async (request, response) => {
@@ -80,10 +82,17 @@ router.post("/api/login", async (request, response) => {
     try {
         const result = await new sql.Request()
             .input("email", sql.NVarChar(255), email)
-            .query("SELECT _id, hash_password, token_version FROM users WHERE email = @email");
+            .query("SELECT _id, hash_password, token_version, banned_until, ban_reason FROM users WHERE email = @email");
         if (result.recordset.length > 0) {
-            if (await verifyPassword(request.body.password, result.recordset[0].hash_password)) {
-                const token = generateAccessToken(result.recordset[0]._id, result.recordset[0].token_version);
+            const account = result.recordset[0];
+            if (await verifyPassword(request.body.password, account.hash_password)) {
+                // Il blocco si comunica solo dopo la password giusta: chi non la conosce
+                // non scopre se l'account è bloccato
+                const ban = activeBan(account.banned_until, account.ban_reason);
+                if (ban) {
+                    return response.status(403).send({ status: 403, error: "This account is suspended.", ...ban });
+                }
+                const token = generateAccessToken(account._id, account.token_version);
                 response.json({ token });
             } else
                 response.sendStatus(401);

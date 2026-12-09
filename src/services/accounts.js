@@ -6,6 +6,7 @@ import { PROFILE_PICS_DIR } from "../config.js";
 import { commentsCollection, likesCollection, notesCollection, ratingsCollection, usersCollection } from "../db/mongo.js";
 import { deleteUserComments } from "./comments.js";
 import { deleteNote } from "./notes.js";
+import { closeReports, deleteReportsBy } from "./reports.js";
 import { resolveWithin } from "../utils/paths.js";
 
 /**
@@ -59,7 +60,8 @@ async function deleteUserRatings(userId) {
  * - le sue note, con valutazioni, commenti (e i loro like) e allegati;
  * - i suoi commenti sulle note degli altri (un commento principale con le sue risposte);
  * - i like e le valutazioni che ha dato, ricalcolando i totali di commenti e note;
- * - l'immagine del profilo e il profilo.
+ * - l'immagine del profilo e il profilo;
+ * - le segnalazioni che ha fatto (quelle sui suoi contenuti e su di lui vengono chiuse).
  * Ogni passaggio si può ripetere: se l'operazione si interrompe, basta richiamarla.
  * Restituisce quanti elementi sono stati cancellati.
  */
@@ -82,5 +84,9 @@ export async function deleteUserData(userId) {
     }
     await usersCollection.deleteOne({ _id: userId });
 
-    return { notes: noteIds.length, comments, likes, ratings };
+    // Le segnalazioni sull'utente si chiudono, quelle che ha fatto lui si eliminano
+    await closeReports("user", [userId]);
+    const reports = await deleteReportsBy(userId);
+
+    return { notes: noteIds.length, comments, likes, ratings, reports };
 }
