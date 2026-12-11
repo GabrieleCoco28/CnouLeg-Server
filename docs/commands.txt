@@ -1,0 +1,174 @@
+COMANDI DOCKER UTILI - CnouLeg
+================================
+
+Tutti i comandi "docker compose" vanno eseguiti dalla cartella del progetto
+(quella con docker-compose.yml). I comandi "docker exec" funzionano da qualsiasi cartella.
+
+Container:
+  cnouleg-api         API Node (servizio "app")
+  cnouleg-mongodb     MongoDB (servizio "mongodb")
+  cnouleg-mssql       SQL Server (servizio "mssql")
+  cnouleg-mssql-init  esegue init.sql e si ferma (servizio "mssql-init")
+  cnouleg-pandoc      conversione dei documenti (servizio "pandoc")
+
+Da Git Bash su Windows: se un comando con un percorso (es. scripts/set-role.js o /app)
+dà errori strani, mettici davanti MSYS_NO_PATHCONV=1
+
+
+AVVIO E ARRESTO
+---------------
+
+Avvia tutto in background (crea i container se mancano):
+  docker compose up -d
+
+Avvia tutto ricostruendo l'immagine dell'API (dopo modifiche a Dockerfile o package.json):
+  docker compose up -d --build
+
+Ferma tutto senza eliminare i container:
+  docker compose stop
+
+Ferma ed elimina i container (i dati dei database restano nei volumi):
+  docker compose down
+
+!!! ATTENZIONE: elimina container E VOLUMI, cioè TUTTI i dati di MongoDB e SQL Server:
+  docker compose down -v
+
+Riavvia solo l'API:
+  docker compose restart app
+
+Riavvia un singolo servizio (mongodb, mssql, pandoc, app):
+  docker compose restart <servizio>
+
+
+STATO E LOG
+-----------
+
+Stato dei container (con lo stato degli healthcheck):
+  docker compose ps
+
+Log dell'API in tempo reale (Ctrl+C per uscire):
+  docker compose logs -f app
+
+Ultime 100 righe di log dell'API:
+  docker logs --tail 100 cnouleg-api
+
+Log degli ultimi 10 minuti:
+  docker logs --since 10m cnouleg-api
+
+Log di tutti i servizi insieme:
+  docker compose logs -f
+
+Uso di CPU e memoria dei container:
+  docker stats
+
+Stato dell'healthcheck di un container:
+  docker inspect --format "{{.State.Health.Status}}" cnouleg-mongodb
+
+
+API E DIPENDENZE
+----------------
+
+nodemon riavvia l'API da solo quando cambia un file del progetto.
+Se l'API crasha, il container si ferma e Docker lo riavvia (restart: unless-stopped).
+
+Dopo aver cambiato package.json (nuove dipendenze): ricostruisce l'immagine e
+rinnova il volume di node_modules, altrimenti resterebbero i moduli vecchi:
+  docker compose up -d --build --renew-anon-volumes app
+
+Shell dentro il container dell'API:
+  docker exec -it cnouleg-api sh
+
+Versione di Node nel container:
+  docker exec cnouleg-api node --version
+
+Dopo aver sostituito i certificati in certs/ (sono letti solo all'avvio):
+  docker compose restart app
+
+
+RUOLI DELLO STAFF
+-----------------
+
+Assegna un ruolo a un account (ruolo: admin, moderator oppure user per toglierlo):
+  docker exec -it cnouleg-api node scripts/set-role.js <email> <user|moderator|admin>
+
+Esempi:
+  docker exec -it cnouleg-api node scripts/set-role.js mario.rossi@example.com admin
+  docker exec -it cnouleg-api node scripts/set-role.js mario.rossi@example.com moderator
+  docker exec -it cnouleg-api node scripts/set-role.js mario.rossi@example.com user
+
+Gli amministratori si nominano solo così; i moderatori anche dal pannello.
+Un account bloccato non può ricevere un ruolo: va prima sbloccato.
+
+
+SQL SERVER
+----------
+
+Riesegue init.sql (dopo averlo modificato, es. per nuove colonne). È sicuro rieseguirlo:
+crea solo ciò che manca.
+  docker start -a cnouleg-mssql-init
+
+Console SQL (chiede la password dell'utente sa, quella di MSSQL_PASSWORD nel .env):
+  docker exec -it cnouleg-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -d CnouLeg
+
+Dentro sqlcmd ogni comando termina con GO. Esempi:
+  SELECT _id, staff_role, banned_until FROM users WHERE staff_role > 0
+  GO
+  SELECT COUNT(*) FROM users WHERE banned_until > SYSUTCDATETIME()
+  GO
+  EXIT
+
+Backup del database (il file resta nel volume, poi si copia fuori):
+  docker exec -it cnouleg-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q "BACKUP DATABASE [CnouLeg] TO DISK = N'/var/opt/mssql/data/CnouLeg.bak' WITH INIT"
+  docker cp cnouleg-mssql:/var/opt/mssql/data/CnouLeg.bak ./CnouLeg.bak
+
+
+MONGODB
+-------
+
+Vale per il MongoDB del container. Se MONGO_URI nel .env punta a un altro server,
+questi comandi agiscono sul container locale e non su quel server.
+
+Console di MongoDB sul database CnouLeg:
+  docker exec -it cnouleg-mongodb mongosh CnouLeg
+
+Esempi dentro mongosh:
+  db.Reports.countDocuments({ status: "open" })      segnalazioni aperte
+  db.Reports.getIndexes()                            indici, compreso il TTL closed_reports_ttl
+  db.ModerationLog.find().sort({ created_at: -1 }).limit(10)   ultime azioni di moderazione
+  db.Notes.countDocuments()                          numero di note
+  exit
+
+Backup in un archivio compresso, poi copiato fuori dal container:
+  docker exec cnouleg-mongodb mongodump --db CnouLeg --archive=/tmp/cnouleg.archive --gzip
+  docker cp cnouleg-mongodb:/tmp/cnouleg.archive ./cnouleg.archive
+
+Ripristino dall'archivio (--drop sostituisce le collezioni esistenti):
+  docker cp ./cnouleg.archive cnouleg-mongodb:/tmp/cnouleg.archive
+  docker exec cnouleg-mongodb mongorestore --archive=/tmp/cnouleg.archive --gzip --drop
+
+
+PANDOC
+------
+
+Versione di pandoc (verifica anche che il servizio risponda):
+  docker exec cnouleg-pandoc wget -qO- http://127.0.0.1:3030/version
+
+
+TEST
+----
+
+Esegue uno script di test .mjs dentro il container dell'API (cartella di lavoro /app):
+  MSYS_NO_PATHCONV=1 docker exec -i -w /app cnouleg-api node --input-type=module - < percorso/del/test.mjs
+
+
+PULIZIA
+-------
+
+Spazio usato da immagini, container e volumi:
+  docker system df
+
+Elimina immagini e container non più usati (non tocca i volumi):
+  docker system prune
+
+Elenco dei volumi (i dati dei database sono in mongodb_data e mssql_data):
+  docker volume ls

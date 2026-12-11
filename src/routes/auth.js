@@ -3,6 +3,7 @@ import sql from "mssql";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken, generateAccessToken } from "../middleware/auth.js";
 import { activeBan, roleName } from "../services/staff.js";
+import { parseBirthdate } from "../utils/birthdate.js";
 import { hashPassword, verifyPassword } from "../utils/password.js";
 
 // Account: registrazione, login, verifica di token ed email, cambio di password ed email
@@ -41,13 +42,15 @@ router.post("/api/user", async (request, response) => {
     if (!email || typeof body.password !== "string" || body.password.length === 0) {
         return response.status(400).send({ error: "Email and password are required." });
     }
+    const birthdate = parseBirthdate(body.birthdate);
+    if (birthdate.error) return response.status(400).send({ error: birthdate.error });
     let insertedId;
     try {
         // Prima l'hash (bcrypt è lento): se fallisce non resta un profilo senza credenziali
         const passwordHash = await hashPassword(body.password);
         insertedId = (await usersCollection.insertOne({
             username: body.username.trim().substring(0, 30),
-            birthdate: body.birthdate,
+            birthdate: birthdate.value,
             gender: body.gender,
             role: body.role ? body.role : "other",
             school: body.school ? body.school.trim().substring(0, 40) : "",
