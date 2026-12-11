@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { commentsCollection, notesCollection } from "../db/mongo.js";
 import { authenticateToken, authenticateTokenOptional } from "../middleware/auth.js";
 import { deleteComment, findCommentNoteId } from "../services/comments.js";
+import { currentTimestamp } from "../services/notes.js";
 import { parseObjectId } from "../utils/object-id.js";
 
 // Commenti delle note e risposte ai commenti
@@ -110,27 +111,56 @@ router.get("/api/comments/", authenticateTokenOptional, (request, response) => {
     }
 });
 
-router.post("/api/comments", authenticateToken, (request, response) => {
-    const comment = request.body;
-    comment.user_id = ObjectId.createFromHexString(request.user.id);
-    if (comment.post_id) comment.post_id = ObjectId.createFromHexString(comment.post_id);
-    if (comment.parent_id) {
-        comment.parent_id = ObjectId.createFromHexString(comment.parent_id);
-        commentsCollection.updateOne({ _id: comment.parent_id }, {
-            $set: {
-                has_children: true
-            }
-        });
+const badRequest = (response, error) => response.status(400).send({ status: 400, error });
+const notFound = (response, error) => response.status(404).send({ status: 404, error });
+
+// Pubblica un commento. Body: { text, post_id } per un commento alla nota, oppure
+// { text, parent_id } per una risposta a un commento principale (le risposte hanno un
+// solo livello e post_id null). Il documento salvato contiene solo i campi previsti:
+// qualsiasi altro campo del corpo viene ignorato.
+router.post("/api/comments", authenticateToken, async (request, response) => {
+    const body = request.body ?? {};
+    const text = typeof body.text === "string" ? body.text.trim().substring(0, 500) : "";
+    if (!text) return badRequest(response, "The comment text is required.");
+
+    const hasPost = body.post_id != null && body.post_id !== "";
+    const hasParent = body.parent_id != null && body.parent_id !== "";
+    if (hasPost === hasParent) {
+        return badRequest(response, "Send either post_id (a comment on a note) or parent_id (a reply).");
     }
-    comment.text = comment.text.trim().substring(0, 500);
-    comment.likes = 0;
-    const dateIso = new Date().toISOString().replace('T', ' ');
-    comment.date = dateIso.substring(0, dateIso.lastIndexOf('.'));
-    comment.has_children = false;
-    if (comment.text.length > 0) {
-        commentsCollection.insertOne(request.body).then((v) => {
-            response.send({ insertedId: v.insertedId, uploadDate: comment.date });
-        });
+    const postId = hasPost ? parseObjectId(body.post_id) : null;
+    const parentId = hasParent ? parseObjectId(body.parent_id) : null;
+    if (hasPost && !postId) return badRequest(response, "Invalid note id.");
+    if (hasParent && !parentId) return badRequest(response, "Invalid comment id.");
+
+    try {
+        if (postId && !(await notesCollection.findOne({ _id: postId }, { projection: { _id: 1 } }))) {
+            return notFound(response, "Note not found.");
+        }
+        if (parentId) {
+            const parent = await commentsCollection.findOne({ _id: parentId }, { projection: { parent_id: 1 } });
+            if (!parent) return notFound(response, "Comment not found.");
+            if (parent.parent_id) return badRequest(response, "You can only reply to a top-level comment.");
+        }
+
+        const comment = {
+            text,
+            post_id: postId,
+            parent_id: parentId,
+            user_id: ObjectId.createFromHexString(request.user.id),
+            likes: 0,
+            date: currentTimestamp(),
+            has_children: false
+        };
+        const { insertedId } = await commentsCollection.insertOne(comment);
+        // Dopo l'inserimento: il commento principale risulta con risposte solo se ne ha davvero
+        if (parentId) {
+            await commentsCollection.updateOne({ _id: parentId }, { $set: { has_children: true } });
+        }
+        response.send({ insertedId, uploadDate: comment.date });
+    } catch (err) {
+        console.error("Pubblicazione del commento non riuscita:", err);
+        response.status(500).send({ status: 500, error: "Unable to publish the comment." });
     }
 });
 

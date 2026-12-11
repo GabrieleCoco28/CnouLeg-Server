@@ -8,10 +8,24 @@ import { usersCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadAvatarImage } from "../middleware/uploads.js";
 import { deleteUserData } from "../services/accounts.js";
+import { findAccounts, roleName } from "../services/staff.js";
+import { parseBirthdate } from "../utils/birthdate.js";
 import { parseObjectId } from "../utils/object-id.js";
 
 // Profili utente: elenco pubblico, modifica ed eliminazione del proprio profilo
 const router = Router();
+
+/**
+ * Aggiunge a ogni profilo staff_role ("user" | "moderator" | "admin"), letto dagli
+ * account in MSSQL: "user" anche se l'account non esiste più e resta solo il profilo.
+ */
+async function withStaffRole(users) {
+    const accounts = await findAccounts(users.map((u) => u._id));
+    return users.map((u) => ({
+        ...u,
+        staff_role: roleName(accounts.get(String(u._id))?.role),
+    }));
+}
 
 router.get("/api/users/", async (request, response) => {
     try {
@@ -25,9 +39,9 @@ router.get("/api/users/", async (request, response) => {
                 .filter(id => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id))
                 .map(id => ObjectId.createFromHexString(id));
             const users = await usersCollection.find({ _id: { $in: validIds } }).toArray();
-            response.send({ users });
+            response.send({ users: await withStaffRole(users) });
         } else {
-            response.send({ users: await usersCollection.find({}).toArray() });
+            response.send({ users: await withStaffRole(await usersCollection.find({}).toArray()) });
         }
     } catch (err) {
         console.error(err);
@@ -40,12 +54,14 @@ router.put("/api/user", authenticateToken, uploadAvatarImage, async (request, re
     if (!body.username || !body.birthdate) {
         return response.status(400).send({ status: 400, error: "username and birthdate are required." });
     }
+    const birthdate = parseBirthdate(body.birthdate);
+    if (birthdate.error) return response.status(400).send({ status: 400, error: birthdate.error });
     const update = {
         role: body.role,
         school: body.school ? body.school.trim().substring(0, 40) : "",
         bio: body.bio ? body.bio.trim().substring(0, 500) : "",
         subject: body.subject ? body.subject.trim().substring(0, 40) : "",
-        birthdate: body.birthdate,
+        birthdate: birthdate.value,
         username: body.username.trim().substring(0, 30)
     };
     // Il genere cambia solo se è uno dei valori previsti: senza, resta quello salvato
