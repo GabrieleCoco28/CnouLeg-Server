@@ -19,6 +19,7 @@ import {
 } from "../services/note-attachments.js";
 import { currentTimestamp, deleteNote } from "../services/notes.js";
 import { parseObjectId } from "../utils/object-id.js";
+import { literalRegex } from "../utils/regex.js";
 
 // Note: ricerca, creazione (con gli allegati), modifica ed eliminazione
 const router = Router();
@@ -26,35 +27,97 @@ const router = Router();
 // Le liste (note di un autore, ricerca) non contengono il testo né gli allegati: le card
 // non li usano, e la nota intera si legge con ?id=
 const LIST_PROJECTION = { markdown: 0, contents: 0 };
+const SEARCH_LIMIT = 100;
 
-router.get("/api/notes/", (request, response) => {
-    const text = request.query.text ? request.query.text.trim() : "";
-    const rating = request.query.rating ? +request.query.rating : 0;
-    const tags = request.query.tags ? request.query.tags : [];
-    const subject = request.query.subject ? request.query.subject.trim() : "all";
-    const school = request.query.school ? request.query.school.trim() : "all";
+// Ordinamenti delle liste (parametro sort). Ognuno finisce con _id, così l'ordine è sempre
+// lo stesso anche a parità di valori. Le date "YYYY-MM-DD HH:MM:SS" sono in ordine
+// cronologico anche in ordine alfabetico. "recent" è l'ordine di sempre: il default.
+// "recent" e "oldest" usano la stessa data (ultima modifica, uguale alla pubblicazione per
+// le note mai modificate), così uno è esattamente il contrario dell'altro.
+const NOTE_SORTS = {
+    recent: { data_last_modified: -1, _id: -1 },
+    oldest: { data_last_modified: 1, _id: 1 },
+    rating: { score: -1, no_of_ratings: -1, _id: -1 },
+    // Voto peggiore: prima le note votate, dal punteggio più basso (a parità, quella con
+    // più voti, il giudizio più sicuro); in fondo quelle senza voti, che non sono "peggiori"
+    worst: { rated: -1, score: 1, no_of_ratings: -1, _id: 1 },
+    popular: { no_of_ratings: -1, avg_rating: -1, _id: -1 },
+    title: { title: 1, _id: 1 },
+};
+
+// Voto ponderato (media bayesiana) per sort=rating: si parte da RATING_PRIOR_VOTES voti
+// fittizi da RATING_PRIOR_MEAN stelle, che pesano molto con pochi voti veri e quasi nulla
+// con tanti. Così una nota con un solo 5 (3,33) non supera una con 50 voti e media 4,8 (4,64).
+const RATING_PRIOR_VOTES = 5;
+const RATING_PRIOR_MEAN = 3;
+const WEIGHTED_RATING = {
+    $divide: [
+        { $add: [RATING_PRIOR_VOTES * RATING_PRIOR_MEAN, { $multiply: [{ $ifNull: ["$avg_rating", 0] }, { $ifNull: ["$no_of_ratings", 0] }] }] },
+        { $add: [RATING_PRIOR_VOTES, { $ifNull: ["$no_of_ratings", 0] }] }
+    ]
+};
+
+/** Testo di un filtro: stringa senza spazi iniziali e finali, al massimo max caratteri */
+const queryText = (value, max) => (typeof value === "string" ? value.trim().substring(0, max) : "");
+
+/**
+ * Lista di note ordinata: filtro, ordinamento (chiave di NOTE_SORTS, già controllata),
+ * limite facoltativo. Senza markdown e contents. L'ordine per titolo usa le regole
+ * dell'italiano e non distingue maiuscole, minuscole e accenti.
+ */
+function listNotes(filter, sort, limit) {
+    const pipeline = [{ $match: filter }];
+    if (sort === "rating" || sort === "worst") {
+        pipeline.push({ $set: { score: WEIGHTED_RATING, rated: { $gt: [{ $ifNull: ["$no_of_ratings", 0] }, 0] } } });
+    }
+    pipeline.push({ $sort: NOTE_SORTS[sort] });
+    if (limit) pipeline.push({ $limit: limit });
+    pipeline.push({ $project: { ...LIST_PROJECTION, score: 0, rated: 0 } });
+    const options = sort === "title" ? { collation: { locale: "it", strength: 1 } } : {};
+    return notesCollection.aggregate(pipeline, options).toArray();
+}
+
+router.get("/api/notes/", async (request, response) => {
     if (request.query.id) {
         notesCollection.findOne({ _id: new ObjectId(request.query.id) }).then(v => response.send(v));
-    } else if (request.query.user_id) {
-        notesCollection.find({ author_id: new ObjectId(request.query.user_id) }).project(LIST_PROJECTION).sort({ data_last_modified: -1 }).toArray().then((value) => {
-            response.send({ notes: value });
+        return;
+    }
+
+    const sort = request.query.sort ?? "recent";
+    if (typeof sort !== "string" || !Object.hasOwn(NOTE_SORTS, sort)) {
+        return response.status(400).send({
+            status: 400,
+            error: `Invalid sort: use ${Object.keys(NOTE_SORTS).join(", ")}.`
         });
+    }
+
+    let filter, limit;
+    if (request.query.user_id) {
+        // Un id non valido dà 500, come sempre
+        filter = { author_id: new ObjectId(request.query.user_id) };
     } else {
-        let condition = {
-            title: new RegExp(`\\Q${text}\\E`, 'i'),
-            avg_rating: { $gte: rating },
+        // Testi cercati alla lettera (literalRegex), con una lunghezza massima
+        const text = queryText(request.query.text, 100);
+        const rating = Number(request.query.rating);
+        const tags = [].concat(request.query.tags ?? []).map((tag) => queryText(tag, 50)).filter(Boolean).slice(0, 10);
+        const subject = queryText(request.query.subject, 100) || "all";
+        const school = queryText(request.query.school, 100) || "all";
+
+        filter = {
+            title: literalRegex(text),
+            avg_rating: { $gte: Number.isFinite(rating) ? rating : 0 },
         };
-        if (tags.length > 0) {
-            for (let i = 0; i < tags.length; i++) {
-                tags[i] = new RegExp(`\\Q${tags[i].trim()}\\E`, 'i');
-            }
-            condition.tags = { $all: tags };
-        }
-        if (subject !== 'all' && subject.length > 0) condition.subject = new RegExp(`\\Q${subject}\\E`, 'i');
-        if (school !== 'all' && school.length > 0) condition.class = new RegExp(`\\Q${school}\\E`, 'i');
-        notesCollection.find(condition).project(LIST_PROJECTION).sort({ data_last_modified: -1 }).limit(100).toArray().then((value) => {
-            response.send({ notes: value });
-        });
+        if (tags.length > 0) filter.tags = { $all: tags.map(literalRegex) };
+        if (subject !== "all") filter.subject = literalRegex(subject);
+        if (school !== "all") filter.class = literalRegex(school);
+        limit = SEARCH_LIMIT;
+    }
+
+    try {
+        response.send({ notes: await listNotes(filter, sort, limit) });
+    } catch (err) {
+        console.error("Ricerca delle note non riuscita:", err);
+        response.status(500).send({ status: 500, error: "Unable to load the notes." });
     }
 });
 

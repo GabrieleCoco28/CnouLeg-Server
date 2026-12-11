@@ -23,6 +23,7 @@ import {
 import { closeReports, REPORT_REASONS, REPORT_TARGETS } from "../services/reports.js";
 import { findAccount, findAccounts, PERMANENT_BAN, roleName, roleValue, ROLES } from "../services/staff.js";
 import { parseObjectId } from "../utils/object-id.js";
+import { literalRegex } from "../utils/regex.js";
 
 // Pannello di moderazione: segnalazioni, utenti, eliminazioni, blocchi, ruoli e registro.
 // Tutto richiede almeno il ruolo di moderatore; ruoli, eliminazione degli account e
@@ -285,7 +286,7 @@ router.get("/api/admin/users", adminRequest(async (request, response) => {
     const q = typeof request.query.q === "string" ? request.query.q.trim().substring(0, 50) : "";
     if (q) {
         const id = parseObjectId(q);
-        filter.$or = [{ username: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }];
+        filter.$or = [{ username: literalRegex(q) }];
         if (id) filter.$or.push({ _id: id });
     }
     if (request.query.filter === "staff" || request.query.filter === "banned") {
