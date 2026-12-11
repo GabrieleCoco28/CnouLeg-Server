@@ -1,4 +1,5 @@
 import Express from "express";
+import compression from "compression";
 import Cors from "cors";
 import bodyParser from "body-parser";
 import adminRoutes from "./routes/admin.js";
@@ -16,6 +17,21 @@ export const app = Express();
 
 // Query string annidate (es. include_id[]=...&include_id[]=...)
 app.set('query parser', 'extended');
+
+// Compressione (gzip/brotli) delle risposte di testo e JSON, comprese le note aperte.
+// Immagini e video sono già compressi e vengono saltati da compression; le risposte
+// lunghe di Gemini hanno Cache-Control: no-transform e vengono saltate anche loro, così
+// gli spazi di keep-alive partono subito. Le risposte parziali (Range, 206) restano non
+// compresse: comprimere solo il pezzo richiesto darebbe al client byte sbagliati.
+app.use(compression({
+    filter: (request, response) => !response.getHeader("Content-Range") && compression.filter(request, response)
+}));
+
+// Progetto universitario: immagini delle note, foto profilo e API fuori dai motori di ricerca
+app.use((request, response, next) => {
+    response.set("X-Robots-Tag", "noindex, nofollow");
+    next();
+});
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(Cors());
