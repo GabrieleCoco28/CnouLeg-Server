@@ -23,6 +23,10 @@ import { parseObjectId } from "../utils/object-id.js";
 // Note: ricerca, creazione (con gli allegati), modifica ed eliminazione
 const router = Router();
 
+// Le liste (note di un autore, ricerca) non contengono il testo né gli allegati: le card
+// non li usano, e la nota intera si legge con ?id=
+const LIST_PROJECTION = { markdown: 0, contents: 0 };
+
 router.get("/api/notes/", (request, response) => {
     const text = request.query.text ? request.query.text.trim() : "";
     const rating = request.query.rating ? +request.query.rating : 0;
@@ -32,7 +36,7 @@ router.get("/api/notes/", (request, response) => {
     if (request.query.id) {
         notesCollection.findOne({ _id: new ObjectId(request.query.id) }).then(v => response.send(v));
     } else if (request.query.user_id) {
-        notesCollection.find({ author_id: new ObjectId(request.query.user_id) }).sort({ data_last_modified: -1 }).toArray({}).then((value) => {
+        notesCollection.find({ author_id: new ObjectId(request.query.user_id) }).project(LIST_PROJECTION).sort({ data_last_modified: -1 }).toArray().then((value) => {
             response.send({ notes: value });
         });
     } else {
@@ -48,7 +52,7 @@ router.get("/api/notes/", (request, response) => {
         }
         if (subject !== 'all' && subject.length > 0) condition.subject = new RegExp(`\\Q${subject}\\E`, 'i');
         if (school !== 'all' && school.length > 0) condition.class = new RegExp(`\\Q${school}\\E`, 'i');
-        notesCollection.find(condition).sort({ data_last_modified: -1 }).limit(100).toArray({}).then((value) => {
+        notesCollection.find(condition).project(LIST_PROJECTION).sort({ data_last_modified: -1 }).limit(100).toArray().then((value) => {
             response.send({ notes: value });
         });
     }
