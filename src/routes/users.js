@@ -1,13 +1,11 @@
 import { Router } from "express";
-import fs from "node:fs";
-import path from "node:path";
 import { ObjectId } from "mongodb";
 import sql from "mssql";
-import { PROFILE_PICS_DIR } from "../config.js";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadAvatarImage } from "../middleware/uploads.js";
 import { deleteUserData } from "../services/accounts.js";
+import { newAvatarName, removeAvatar, removeStaleAvatars, writeAvatar } from "../services/avatars.js";
 import { findAccounts, roleName } from "../services/staff.js";
 import { parseBirthdate } from "../utils/birthdate.js";
 import { parseObjectId } from "../utils/object-id.js";
@@ -66,28 +64,46 @@ router.put("/api/user", authenticateToken, uploadAvatarImage, async (request, re
     };
     // Il genere cambia solo se è uno dei valori previsti: senza, resta quello salvato
     if (["male", "female", "other"].includes(body.gender)) update.gender = body.gender;
-    // L'immagine cambia solo se viene rimossa o caricata: senza avatar resta com'era
-    const avatarFile = request.user.id + '.jpeg';
+    // L'immagine cambia solo se viene rimossa o caricata: senza avatar resta com'era.
+    // Ogni upload ha un nome nuovo (vedi services/avatars.js)
+    const newAvatar = !body.pic_deleted && request.avatarJpeg ? newAvatarName(request.user.id) : null;
     if (body.pic_deleted) update.profile_pic_url = "";
-    else if (request.avatarJpeg) update.profile_pic_url = avatarFile;
+    else if (newAvatar) update.profile_pic_url = newAvatar;
 
+    // Prima il file nuovo, poi il database, infine il file precedente: profile_pic_url non
+    // punta mai a un file mancante. findOneAndUpdate restituisce il profilo com'era, quindi
+    // il nome del file sostituito da questa richiesta
+    let previous;
     try {
-        // Prima il file, poi il database: profile_pic_url non punta mai a un file mancante
-        if (!body.pic_deleted && request.avatarJpeg) {
-            await fs.promises.writeFile(path.join(PROFILE_PICS_DIR, avatarFile), request.avatarJpeg);
-        }
-        await usersCollection.updateOne({ _id: ObjectId.createFromHexString(request.user.id) }, {
-            $set: update
-        });
+        if (newAvatar) await writeAvatar(newAvatar, request.avatarJpeg);
+        previous = await usersCollection.findOneAndUpdate(
+            { _id: ObjectId.createFromHexString(request.user.id) },
+            { $set: update },
+            { returnDocument: "before", projection: { profile_pic_url: 1 } }
+        );
     } catch (err) {
         console.error("Aggiornamento del profilo non riuscito:", err);
+        if (newAvatar) await removeAvatar(newAvatar).catch(() => { });
         return response.status(500).send({ status: 500, error: "Unable to update the profile." });
     }
-
-    if (body.pic_deleted) {
-        fs.unlink(path.join(PROFILE_PICS_DIR, avatarFile), () => { });
+    if (!previous) {
+        if (newAvatar) await removeAvatar(newAvatar).catch(() => { });
+        return response.status(404).send({ status: 404, error: "Profile not found." });
     }
-    response.send({ status: 200 });
+
+    const picture = update.profile_pic_url ?? previous.profile_pic_url ?? "";
+    if ("profile_pic_url" in update) {
+        // Un errore qui lascia al massimo un file orfano, eliminato a un prossimo cambio di foto
+        try {
+            if (previous.profile_pic_url && previous.profile_pic_url !== picture) {
+                await removeAvatar(previous.profile_pic_url);
+            }
+            await removeStaleAvatars(request.user.id, picture);
+        } catch (err) {
+            console.error("Immagine di profilo precedente non eliminata:", err);
+        }
+    }
+    response.send({ status: 200, profile_pic_url: picture });
 });
 
 // Elimina il proprio account: note (con valutazioni, commenti e allegati), commenti,

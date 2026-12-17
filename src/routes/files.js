@@ -1,7 +1,9 @@
 import { Router } from "express";
 import fs from "node:fs";
+import path from "node:path";
 import mime from "mime-types";
 import { PROFILE_PICS_DIR, CONTENT_DIR } from "../config.js";
+import { isVersionedAvatar } from "../services/avatars.js";
 import { resolveWithin } from "../utils/paths.js";
 
 // File serviti al client: immagini di profilo e allegati delle note
@@ -25,12 +27,19 @@ router.get("/profile_pics/*path", (request, response) => {
 
     if (fs.statSync(filePath).isDirectory()) {
         return response.status(403).end();
-    } else {
-        const fileContent = fs.readFileSync(filePath);
-        response.set('Content-Type', 'image/jpeg');
-        response.set('X-Content-Type-Options', 'nosniff');
-        return response.send(fileContent);
     }
+
+    response.set("Content-Type", "image/jpeg");
+    response.set("X-Content-Type-Options", "nosniff");
+    // Un nome con versione (<id>-<casuale>.jpeg) non cambia mai contenuto: in cache per un
+    // anno, senza nemmeno ricontrollarlo. I vecchi <id>.jpeg vengono sovrascritti, quindi
+    // restano col default di sendFile (max-age=0: il browser ricontrolla, 304 se è uguale).
+    // sendFile imposta Cache-Control solo se manda il file, mai su un errore
+    const versioned = path.dirname(filePath) === PROFILE_PICS_DIR && isVersionedAvatar(path.basename(filePath));
+    const options = versioned ? { maxAge: "1y", immutable: true } : {};
+    response.sendFile(filePath, options, (err) => {
+        if (err && !response.headersSent) response.status(err.status ?? 500).end();
+    });
 });
 
 router.get("/content/*path", (request, response) => {
