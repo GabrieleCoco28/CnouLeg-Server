@@ -1,13 +1,10 @@
 // Eliminazione di un account: tutti i dati dell'utente in MongoDB e sul disco.
 // La riga con le credenziali in MSSQL la cancella la route, per ultima (vedi DELETE /api/user).
-import fs from "node:fs";
-import path from "node:path";
-import { PROFILE_PICS_DIR } from "../config.js";
 import { commentsCollection, likesCollection, notesCollection, ratingsCollection, usersCollection } from "../db/mongo.js";
+import { removeAvatar, userAvatarNames } from "./avatars.js";
 import { deleteUserComments } from "./comments.js";
 import { deleteNote } from "./notes.js";
 import { closeReports, deleteReportsBy } from "./reports.js";
-import { resolveWithin } from "../utils/paths.js";
 
 /**
  * Elimina i like dati dall'utente e ricalcola il totale dei commenti che li avevano
@@ -75,12 +72,12 @@ export async function deleteUserData(userId) {
     const likes = await deleteUserLikes(userId);
     const ratings = await deleteUserRatings(userId);
 
-    // L'immagine salvata nel profilo e, per sicurezza, quella col nome standard (<id>.jpeg)
+    // L'immagine salvata nel profilo e tutte le altre dell'utente (<id>.jpeg e <id>-*.jpeg),
+    // anche quelle rimaste orfane
     const user = await usersCollection.findOne({ _id: userId }, { projection: { profile_pic_url: 1 } });
-    const pictures = new Set([`${userId.toHexString()}.jpeg`, user?.profile_pic_url].filter(Boolean));
+    const pictures = new Set([...await userAvatarNames(userId.toHexString()), user?.profile_pic_url].filter(Boolean));
     for (const name of pictures) {
-        const picture = resolveWithin(PROFILE_PICS_DIR, name);
-        if (picture) await fs.promises.rm(picture, { force: true });
+        await removeAvatar(name);
     }
     await usersCollection.deleteOne({ _id: userId });
 
