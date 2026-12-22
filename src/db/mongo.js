@@ -22,8 +22,29 @@ export const moderationLogCollection = database.collection("ModerationLog");
 // l'indice va eliminato e ricreato al riavvio.
 const CLOSED_REPORT_RETENTION_DAYS = 180;
 
-// Indici delle collezioni della moderazione (createIndexes non fa nulla se esistono già)
+// Indici (createIndexes non fa nulla se esistono già). Senza, ogni ricerca per nota,
+// commento o utente leggerebbe l'intera collezione
 async function ensureIndexes() {
+    await notesCollection.createIndexes([
+        // Note di un autore, dalla più recente
+        { key: { author_id: 1, data_last_modified: -1 }, name: "author_last_modified" }
+    ]);
+    await commentsCollection.createIndexes([
+        { key: { post_id: 1, date: -1 }, name: "post_date" },
+        { key: { parent_id: 1, date: 1 }, name: "parent_date" },
+        { key: { user_id: 1 }, name: "user" }
+    ]);
+    await ratingsCollection.createIndexes([
+        // Un solo voto per utente e nota; serve anche per i voti di una nota
+        { key: { note_id: 1, user_id: 1 }, name: "one_rating_per_user", unique: true },
+        { key: { user_id: 1 }, name: "user" }
+    ]);
+    await likesCollection.createIndexes([
+        // Un solo like per utente e commento; serve anche per i like di un commento
+        { key: { comment_id: 1, liker_id: 1 }, name: "one_like_per_user", unique: true },
+        { key: { liker_id: 1 }, name: "liker" }
+    ]);
+
     await reportsCollection.createIndexes([
         // Una sola segnalazione aperta per utente e contenuto
         {

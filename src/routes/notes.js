@@ -78,9 +78,13 @@ function listNotes(filter, sort, limit) {
 }
 
 router.get("/api/notes/", async (request, response) => {
+    // Nota intera, con markdown e contents; null (200) se non esiste, 500 se l'id non è valido
     if (request.query.id) {
-        notesCollection.findOne({ _id: new ObjectId(request.query.id) }).then(v => response.send(v));
-        return;
+        try {
+            return response.send(await notesCollection.findOne({ _id: new ObjectId(request.query.id) }));
+        } catch (err) {
+            return response.status(500).send({ status: 500, error: "Unable to load the note." });
+        }
     }
 
     const sort = request.query.sort ?? "recent";

@@ -4,7 +4,6 @@
 //   docker exec -it cnouleg-api node scripts/set-role.js <email> <user|moderator|admin>
 //
 // Stampa solo l'esito, senza dati dell'account.
-import "dotenv/config";
 import sql from "mssql";
 import { roleValue } from "../src/services/staff.js";
 

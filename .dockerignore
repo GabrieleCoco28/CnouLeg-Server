@@ -1,0 +1,19 @@
+# File da non copiare nell'immagine con COPY . .
+# Le dipendenze si installano nell'immagine (quelle di Windows non funzionerebbero su Linux)
+node_modules/
+
+# Segreti: arrivano al container da env_file e dal volume dei certificati
+.env
+certs/
+
+# Dati dell'app: sono volumi di docker-compose
+content/
+profile_pics/
+
+# Non servono per eseguire l'API
+.git/
+.gitignore
+.dockerignore
+docs/
+Dockerfile
+docker-compose.yml

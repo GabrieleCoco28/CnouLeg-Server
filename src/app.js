@@ -1,7 +1,6 @@
 import Express from "express";
 import compression from "compression";
 import Cors from "cors";
-import bodyParser from "body-parser";
 import adminRoutes from "./routes/admin.js";
 import aiRoutes from "./routes/ai.js";
 import authRoutes from "./routes/auth.js";
@@ -32,8 +31,14 @@ app.use((request, response, next) => {
     response.set("X-Robots-Tag", "noindex, nofollow");
     next();
 });
-app.use(bodyParser.urlencoded({ extended: true }));
-app.use(bodyParser.json());
+// Corpi JSON e form (i parser inclusi in Express 5). Senza corpo, request.body è {}
+// come con body-parser 1, così le route possono leggerne i campi senza controlli
+app.use(Express.urlencoded({ extended: true }));
+app.use(Express.json());
+app.use((request, response, next) => {
+    request.body ??= {};
+    next();
+});
 app.use(Cors());
 
 // Ogni router dichiara i propri percorsi completi (/api/..., /content/..., /profile_pics/...)
