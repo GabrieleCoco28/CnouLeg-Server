@@ -1,54 +1,25 @@
 // Eliminazione di un account: tutti i dati dell'utente in MongoDB e sul disco.
 // La riga con le credenziali in MSSQL la cancella la route, per ultima (vedi DELETE /api/user).
-import { commentsCollection, likesCollection, notesCollection, ratingsCollection, usersCollection } from "../db/mongo.js";
+import { likesCollection, notesCollection, ratingsCollection, usersCollection } from "../db/mongo.js";
 import { removeAvatar, userAvatarNames } from "./avatars.js";
 import { deleteUserComments } from "./comments.js";
 import { deleteNote } from "./notes.js";
+import { refreshCommentLikes, refreshNoteRatings } from "./ratings.js";
 import { closeReports, deleteReportsBy } from "./reports.js";
 
-/**
- * Elimina i like dati dall'utente e ricalcola il totale dei commenti che li avevano
- * ricevuti, dai like rimasti: il totale torna giusto anche ripetendo l'operazione.
- */
+/** Elimina i like dati dall'utente e ricalcola il totale dei commenti che li avevano ricevuti */
 async function deleteUserLikes(userId) {
     const commentIds = await likesCollection.distinct("comment_id", { liker_id: userId });
     const { deletedCount } = await likesCollection.deleteMany({ liker_id: userId });
-    if (commentIds.length === 0) return deletedCount;
-
-    const totals = await likesCollection.aggregate([
-        { $match: { comment_id: { $in: commentIds } } },
-        { $group: { _id: "$comment_id", likes: { $sum: "$value" } } }
-    ]).toArray();
-    const likesById = new Map(totals.map(t => [t._id.toString(), t.likes]));
-    await commentsCollection.bulkWrite(commentIds.map(id => ({
-        updateOne: { filter: { _id: id }, update: { $set: { likes: likesById.get(id.toString()) ?? 0 } } }
-    })));
+    await refreshCommentLikes(commentIds);
     return deletedCount;
 }
 
-/**
- * Elimina le valutazioni date dall'utente e ricalcola media e numero di valutazioni
- * delle note che le avevano ricevute, da quelle rimaste.
- */
+/** Elimina i voti dati dall'utente e ricalcola media e numero di voti delle note votate */
 async function deleteUserRatings(userId) {
     const noteIds = await ratingsCollection.distinct("note_id", { user_id: userId });
     const { deletedCount } = await ratingsCollection.deleteMany({ user_id: userId });
-    if (noteIds.length === 0) return deletedCount;
-
-    const stats = await ratingsCollection.aggregate([
-        { $match: { note_id: { $in: noteIds } } },
-        { $group: { _id: "$note_id", avg_rating: { $avg: "$rating" }, no_of_ratings: { $sum: 1 } } }
-    ]).toArray();
-    const statsById = new Map(stats.map(s => [s._id.toString(), s]));
-    await notesCollection.bulkWrite(noteIds.map(id => {
-        const s = statsById.get(id.toString());
-        return {
-            updateOne: {
-                filter: { _id: id },
-                update: { $set: { avg_rating: s?.avg_rating ?? 0, no_of_ratings: s?.no_of_ratings ?? 0 } }
-            }
-        };
-    }));
+    await refreshNoteRatings(noteIds);
     return deletedCount;
 }
 

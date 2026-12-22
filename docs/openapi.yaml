@@ -448,8 +448,9 @@ paths:
       tags: [Utenti]
       summary: Profili pubblici
       description: |
-        Senza parametri restituisce tutti i profili; con `include_id` solo quelli indicati
-        (gli id non validi vengono ignorati).
+        Restituisce i profili indicati con `include_id` (gli id non validi vengono ignorati).
+        Senza id validi la lista è vuota: non c'è un elenco di tutti gli utenti (per lo staff
+        c'è `GET /api/admin/users`).
         Ogni profilo indica anche il ruolo nello staff (`staff_role`), letto dagli account.
       parameters:
         - name: include_id[]
@@ -726,9 +727,9 @@ paths:
       summary: Commenti di una nota, o risposte a un commento
       description: |
         Con `post_id` i commenti principali della nota, dal più recente; con `parent_id` le
-        risposte al commento. Con un token valido ogni commento ha anche `user_like`, il voto
-        dato dall'utente (le risposte arrivano allora dalla più recente invece che dalla più
-        vecchia). Un token non valido o superato viene trattato come quello di un ospite.
+        risposte al commento, dalla più vecchia. Con un token valido ogni commento ha anche
+        `user_like`, il voto dato dall'utente (1, -1 o 0). Un token non valido o superato
+        viene trattato come quello di un ospite.
 
         Il percorso `/api/comments/`, con la barra finale, è equivalente.
       security: [{}, { bearerAuth: [] }]
@@ -746,8 +747,20 @@ paths:
                   comments:
                     type: array
                     items: { $ref: "#/components/schemas/Comment" }
+        "400":
+          description: Manca sia `post_id` sia `parent_id`, oppure l'id non è valido
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                mancante:
+                  value: { status: 400, error: "Send post_id (comments on a note) or parent_id (replies)." }
+                nota:
+                  value: { status: 400, error: Invalid note id. }
+                commento:
+                  value: { status: 400, error: Invalid comment id. }
         "500":
-          description: Id non valido
+          $ref: "#/components/responses/Error"
     post:
       tags: [Commenti]
       summary: Commenta una nota o risponde a un commento
@@ -865,19 +878,25 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Rating" }
+        "400":
+          description: Id della nota non valido
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { status: 400, error: Invalid note id. }
         "404":
           description: L'utente non ha valutato la nota (corpo vuoto)
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/InvalidToken" }
+        "500":
+          $ref: "#/components/responses/Error"
     post:
       tags: [Valutazioni e like]
       summary: Valuta una nota, o toglie il voto
       description: |
         Un voto per utente: se l'utente aveva già votato, il voto viene sostituito. Con
-        `rating` 0 il voto viene tolto. La media della nota viene ricalcolata.
-
-        **Problema noto:** il valore non viene controllato (dovrebbe essere da 1 a 5), e
-        togliere un voto mai dato fa fallire la richiesta.
+        `rating` 0 il voto viene tolto (anche se non c'era). Media e numero di voti della
+        nota vengono ricalcolati da tutti i voti.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -899,16 +918,35 @@ paths:
                 properties:
                   rating: { type: number, description: Nuova media della nota. }
                   numberOfRatings: { type: integer }
+        "400":
+          description: Id non valido, o voto che non è un intero da 0 a 5 (anche `"5"` come stringa)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                id:
+                  value: { status: 400, error: Invalid note id. }
+                voto:
+                  value: { status: 400, error: "The rating must be an integer from 1 to 5, or 0 to remove it." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/InvalidToken" }
+        "404":
+          description: Nota inesistente
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { status: 404, error: Note not found. }
+        "500":
+          $ref: "#/components/responses/Error"
 
   /api/like/:
     post:
       tags: [Valutazioni e like]
       summary: Mette like o dislike a un commento, o lo toglie
       description: |
-        Un voto per utente e commento: viene sostituito se c'era già. Conta solo il segno di
-        `value`. Il totale `likes` del commento viene aggiornato.
+        Un voto per utente e commento: viene sostituito se c'era già, e con 0 viene tolto
+        (anche se non c'era). `value` deve essere un numero, e conta solo il suo segno. Il
+        totale `likes` del commento viene ricalcolato da tutti i like.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -923,8 +961,26 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/StatusOk"
+        "400":
+          description: Id non valido, o `value` che non è un numero
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                id:
+                  value: { status: 400, error: Invalid comment id. }
+                valore:
+                  value: { status: 400, error: "The value must be 1 (like), -1 (dislike) or 0 (remove)." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/InvalidToken" }
+        "404":
+          description: Commento inesistente
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { status: 404, error: Comment not found. }
+        "500":
+          $ref: "#/components/responses/Error"
 
   # ---------------------------------------------------------------------------
   # File

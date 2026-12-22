@@ -25,22 +25,17 @@ async function withStaffRole(users) {
     }));
 }
 
+// Profili degli utenti indicati con include_id (ripetuto). Senza id la lista è vuota: non
+// esiste un elenco di tutti gli utenti (il pannello admin ha GET /api/admin/users)
 router.get("/api/users/", async (request, response) => {
     try {
-        const raw = request.query.include_id;
-        if (raw) {
-            // accetta array, oggetto (qs lo crea oltre 20 elementi) o stringa singola
-            const ids = Array.isArray(raw) ? raw
-                : typeof raw === "object" ? Object.values(raw)
-                : [raw];
-            const validIds = ids
-                .filter(id => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id))
-                .map(id => ObjectId.createFromHexString(id));
-            const users = await usersCollection.find({ _id: { $in: validIds } }).toArray();
-            response.send({ users: await withStaffRole(users) });
-        } else {
-            response.send({ users: await withStaffRole(await usersCollection.find({}).toArray()) });
-        }
+        const raw = request.query.include_id ?? [];
+        // accetta array, oggetto (qs lo crea oltre 20 elementi) o stringa singola
+        const ids = Array.isArray(raw) ? raw : typeof raw === "object" ? Object.values(raw) : [raw];
+        const validIds = ids.map(parseObjectId).filter(Boolean);
+        if (validIds.length === 0) return response.send({ users: [] });
+        const users = await usersCollection.find({ _id: { $in: validIds } }).toArray();
+        response.send({ users: await withStaffRole(users) });
     } catch (err) {
         console.error(err);
         response.status(500).send({ error: "Errore interno" });

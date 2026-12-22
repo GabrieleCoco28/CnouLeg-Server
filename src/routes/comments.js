@@ -17,102 +17,39 @@ async function isNoteAuthor(comment, userId) {
     return note?.author_id.toString() === userId;
 }
 
-router.get("/api/comments/", authenticateTokenOptional, (request, response) => {
-    if (request.query.post_id) {
-        if (!request.user)
-            commentsCollection.find({ post_id: new ObjectId(request.query.post_id) }).sort({ date: -1 }).toArray({}).then(v => response.send({ comments: v }));
-        else {
-            commentsCollection.aggregate([
-                {
-                    $lookup: {
-                        from: "Likes",
-                        localField: "_id",
-                        foreignField: "comment_id",
-                        as: "comment_like"
-                    }
-                },
-                {
-                    $match: {
-                        post_id: new ObjectId(request.query.post_id)
-                    }
-                }
-            ]).sort({ date: -1 }).toArray({}).then((v) => {
-                let comments = [];
-                v.map((c) => {
-                    let value = 0;
-                    let comment = {
-                        _id: c._id,
-                        text: c.text,
-                        post_id: c.post_id,
-                        parent_id: c.parent_id,
-                        user_id: c.user_id,
-                        likes: c.likes,
-                        date: c.date,
-                        has_children: c.has_children
-                    };
-                    c.comment_like.map((k) => {
-                        if (k.liker_id.toString() === request.user.id) {
-                            value = k.value;
-                            return;
-                        }
-                    });
-                    comment.user_like = value;
-                    comments.push(comment);
-                });
-                response.send({ comments });
-            });
-        }
-    } else if (request.query.parent_id) {
-        if (!request.user) {
-            commentsCollection.find({ parent_id: new ObjectId(request.query.parent_id) }).sort({ date: 1 }).toArray({}).then(v => {
-                response.send({ comments: v });
-            });
-        } else {
-            commentsCollection.aggregate([
-                {
-                    $lookup: {
-                        from: "Likes",
-                        localField: "_id",
-                        foreignField: "comment_id",
-                        as: "comment_like"
-                    }
-                },
-                {
-                    $match: {
-                        parent_id: new ObjectId(request.query.parent_id)
-                    }
-                }
-            ]).sort({ date: -1 }).toArray({}).then((v) => {
-                let comments = [];
-                v.map((c) => {
-                    let value = 0;
-                    let comment = {
-                        _id: c._id,
-                        text: c.text,
-                        post_id: c.post_id,
-                        parent_id: c.parent_id,
-                        user_id: c.user_id,
-                        likes: c.likes,
-                        date: c.date,
-                        has_children: c.has_children
-                    };
-                    c.comment_like.map((k) => {
-                        if (k.liker_id.toString() === request.user.id) {
-                            value = k.value;
-                            return;
-                        }
-                    });
-                    comment.user_like = value;
-                    comments.push(comment);
-                });
-                response.send({ comments });
-            });
-        }
-    }
-});
-
 const badRequest = (response, error) => response.status(400).send({ status: 400, error });
 const notFound = (response, error) => response.status(404).send({ status: 404, error });
+
+// Commenti di una nota (?post_id=, dal più recente) o risposte a un commento (?parent_id=,
+// dalla più vecchia, come le mostra il client). Con un token valido ogni commento ha anche
+// user_like: il like dell'utente (1, -1 o 0)
+router.get("/api/comments/", authenticateTokenOptional, async (request, response) => {
+    const { post_id, parent_id } = request.query;
+    const [field, raw, order] = post_id ? ["post_id", post_id, -1] : parent_id ? ["parent_id", parent_id, 1] : [];
+    if (!field) return badRequest(response, "Send post_id (comments on a note) or parent_id (replies).");
+    const id = parseObjectId(raw);
+    if (!id) return badRequest(response, field === "post_id" ? "Invalid note id." : "Invalid comment id.");
+
+    const pipeline = [{ $match: { [field]: id } }, { $sort: { date: order, _id: order } }];
+    if (request.user) {
+        // Solo il like dell'utente, cercato con l'indice (comment_id, liker_id)
+        pipeline.push(
+            {
+                $lookup: {
+                    from: "Likes", localField: "_id", foreignField: "comment_id", as: "user_like",
+                    pipeline: [{ $match: { liker_id: parseObjectId(request.user.id) } }, { $project: { _id: 0, value: 1 } }]
+                }
+            },
+            { $set: { user_like: { $ifNull: [{ $first: "$user_like.value" }, 0] } } }
+        );
+    }
+    try {
+        response.send({ comments: await commentsCollection.aggregate(pipeline).toArray() });
+    } catch (err) {
+        console.error("Caricamento dei commenti non riuscito:", err);
+        response.status(500).send({ status: 500, error: "Unable to load the comments." });
+    }
+});
 
 // Pubblica un commento. Body: { text, post_id } per un commento alla nota, oppure
 // { text, parent_id } per una risposta a un commento principale (le risposte hanno un

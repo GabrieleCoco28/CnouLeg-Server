@@ -3,7 +3,8 @@ FROM node:20-slim
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --include=dev
+# Le versioni esatte di package-lock.json (dev comprese: docker-compose avvia nodemon)
+RUN npm ci
 
 COPY . .
 

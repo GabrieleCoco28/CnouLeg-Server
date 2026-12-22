@@ -1,8 +1,6 @@
 // Avvio dell'API CnouLeg: carica la configurazione, attende i database e apre il server HTTPS.
 // Il codice dell'applicazione è in src/ (route, middleware, servizi, accesso ai database).
 
-// Prima di ogni altro import: i moduli leggono process.env appena vengono caricati
-import "dotenv/config";
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
