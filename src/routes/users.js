@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
 import sql from "mssql";
+import { SCHOOL_MAX_LENGTH, SUBJECT_MAX_LENGTH } from "../config.js";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadAvatarImage } from "../middleware/uploads.js";
@@ -51,9 +52,9 @@ router.put("/api/user", authenticateToken, uploadAvatarImage, async (request, re
     if (birthdate.error) return response.status(400).send({ status: 400, error: birthdate.error });
     const update = {
         role: body.role,
-        school: body.school ? body.school.trim().substring(0, 40) : "",
+        school: body.school ? body.school.trim().substring(0, SCHOOL_MAX_LENGTH) : "",
         bio: body.bio ? body.bio.trim().substring(0, 500) : "",
-        subject: body.subject ? body.subject.trim().substring(0, 40) : "",
+        subject: body.subject ? body.subject.trim().substring(0, SUBJECT_MAX_LENGTH) : "",
         birthdate: birthdate.value,
         username: body.username.trim().substring(0, 30)
     };

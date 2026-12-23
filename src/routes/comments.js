@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
+import { COMMENT_MAX_LENGTH } from "../config.js";
 import { commentsCollection, notesCollection } from "../db/mongo.js";
 import { authenticateToken, authenticateTokenOptional } from "../middleware/auth.js";
 import { deleteComment, findCommentNoteId } from "../services/comments.js";
@@ -57,7 +58,7 @@ router.get("/api/comments/", authenticateTokenOptional, async (request, response
 // qualsiasi altro campo del corpo viene ignorato.
 router.post("/api/comments", authenticateToken, async (request, response) => {
     const body = request.body ?? {};
-    const text = typeof body.text === "string" ? body.text.trim().substring(0, 500) : "";
+    const text = typeof body.text === "string" ? body.text.trim().substring(0, COMMENT_MAX_LENGTH) : "";
     if (!text) return badRequest(response, "The comment text is required.");
 
     const hasPost = body.post_id != null && body.post_id !== "";

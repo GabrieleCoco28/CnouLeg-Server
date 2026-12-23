@@ -1,6 +1,7 @@
 import { Router } from "express";
 import fs from "node:fs";
 import { ObjectId } from "mongodb";
+import { NOTE_TITLE_MAX_LENGTH, SCHOOL_MAX_LENGTH, SUBJECT_MAX_LENGTH } from "../config.js";
 import { notesCollection } from "../db/mongo.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { uploadNoteForm } from "../middleware/uploads.js";
@@ -101,11 +102,11 @@ router.get("/api/notes/", async (request, response) => {
         filter = { author_id: new ObjectId(request.query.user_id) };
     } else {
         // Testi cercati alla lettera (literalRegex), con una lunghezza massima
-        const text = queryText(request.query.text, 100);
+        const text = queryText(request.query.text, NOTE_TITLE_MAX_LENGTH);
         const rating = Number(request.query.rating);
         const tags = [].concat(request.query.tags ?? []).map((tag) => queryText(tag, 50)).filter(Boolean).slice(0, 10);
-        const subject = queryText(request.query.subject, 100) || "all";
-        const school = queryText(request.query.school, 100) || "all";
+        const subject = queryText(request.query.subject, SUBJECT_MAX_LENGTH) || "all";
+        const school = queryText(request.query.school, SCHOOL_MAX_LENGTH) || "all";
 
         filter = {
             title: literalRegex(text),
@@ -163,9 +164,9 @@ function readNoteFields(body) {
     return {
         markdown,
         fields: {
-            title: title.substring(0, 60),
-            subject: text(body.subject).trim() || "other",
-            class: text(body.school).trim() || "other",
+            title: title.substring(0, NOTE_TITLE_MAX_LENGTH),
+            subject: text(body.subject).trim().substring(0, SUBJECT_MAX_LENGTH) || "other",
+            class: text(body.school).trim().substring(0, SCHOOL_MAX_LENGTH) || "other",
             tags: [].concat(body.tags ?? []).filter((tag) => typeof tag === "string").slice(0, 5),
             description: description.substring(0, 500),
         },
