@@ -137,9 +137,9 @@ paths:
                     nel fuso più avanti (UTC+14), così la data odierna vale in ogni fuso orario.
                 gender: { type: string, enum: [male, female, other] }
                 role: { type: string, default: other }
-                school: { type: string, maxLength: 40 }
+                school: { type: string, maxLength: 100, description: Troncata a 100 caratteri. }
                 bio: { type: string, maxLength: 500 }
-                subject: { type: string, maxLength: 40 }
+                subject: { type: string, maxLength: 80, description: Troncata a 80 caratteri. }
       responses:
         "200":
           description: Account creato
@@ -204,9 +204,9 @@ paths:
                     nel fuso più avanti (UTC+14), così la data odierna vale in ogni fuso orario.
                 gender: { type: string, enum: [male, female, other] }
                 role: { type: string }
-                school: { type: string, maxLength: 40 }
+                school: { type: string, maxLength: 100, description: Troncata a 100 caratteri. }
                 bio: { type: string, maxLength: 500 }
-                subject: { type: string, maxLength: 40 }
+                subject: { type: string, maxLength: 80, description: Troncata a 80 caratteri. }
                 pic_deleted:
                   type: string
                   description: Se presente e non vuoto, rimuove l'immagine di profilo.
@@ -509,8 +509,9 @@ paths:
         l'ordine è sempre lo stesso.
 
         La ricerca cerca i testi alla lettera (i caratteri speciali non hanno significato) e
-        senza distinguere maiuscole e minuscole. Testo, materia e scuola sono considerati fino
-        a 100 caratteri, ogni tag fino a 50, al massimo 10 tag.
+        senza distinguere maiuscole e minuscole. Sono considerati il testo fino a 100 caratteri,
+        la materia fino a 80, la scuola fino a 100 e ogni tag fino a 50, al massimo 10 tag:
+        gli stessi limiti dei campi salvati.
 
         Il percorso `/api/notes/`, con la barra finale, è equivalente.
       parameters:
@@ -768,7 +769,7 @@ paths:
         Per un commento principale si invia `post_id`, per una risposta `parent_id` (con
         `post_id` null), mai entrambi. Le risposte hanno un solo livello: si risponde solo a
         un commento principale. Il testo viene ripulito dagli spazi iniziali e finali e
-        troncato a 500 caratteri.
+        troncato a 2000 caratteri.
 
         Il server salva solo i campi previsti: autore, data, like e `has_children` li
         imposta lui, e qualsiasi altro campo del corpo viene ignorato.
@@ -781,7 +782,7 @@ paths:
               type: object
               required: [text]
               properties:
-                text: { type: string, minLength: 1, maxLength: 500 }
+                text: { type: string, minLength: 1, maxLength: 2000 }
                 post_id: { oneOf: [{ $ref: "#/components/schemas/ObjectId" }, { type: "null" }] }
                 parent_id: { oneOf: [{ $ref: "#/components/schemas/ObjectId" }, { type: "null" }] }
       responses:
@@ -1705,9 +1706,9 @@ components:
         birthdate: { type: string, format: date, description: "`YYYY-MM-DD`." }
         gender: { type: string, enum: [male, female, other] }
         role: { type: string }
-        school: { type: string }
-        bio: { type: string }
-        subject: { type: string }
+        school: { type: string, maxLength: 100 }
+        bio: { type: string, maxLength: 500 }
+        subject: { type: string, maxLength: 80 }
         profile_pic_url:
           type: string
           description: Nome del file in `/profile_pics/`, vuoto se non c'è un'immagine.
@@ -1725,10 +1726,10 @@ components:
       type: object
       properties:
         _id: { $ref: "#/components/schemas/ObjectId" }
-        title: { type: string, maxLength: 60 }
+        title: { type: string, maxLength: 100 }
         author_id: { $ref: "#/components/schemas/ObjectId" }
-        subject: { type: string }
-        class: { type: string, description: Scuola o corso. }
+        subject: { type: string, maxLength: 80 }
+        class: { type: string, maxLength: 100, description: Scuola o corso. }
         tags: { type: array, maxItems: 5, items: { type: string } }
         description: { type: string, maxLength: 500 }
         data_upload: { type: string, examples: ["2026-12-08 10:15:00"] }
@@ -1745,9 +1746,9 @@ components:
       description: Campi di testo di una nota.
       required: [title, description, markdown]
       properties:
-        title: { type: string, minLength: 1, maxLength: 60, description: "Senza spazi iniziali e finali, troncato a 60 caratteri." }
-        subject: { type: string, description: "Vuoto o mancante diventa `other`." }
-        school: { type: string, description: "Vuoto o mancante diventa `other`; salvato nel campo `class`." }
+        title: { type: string, minLength: 1, maxLength: 100, description: "Senza spazi iniziali e finali, troncato a 100 caratteri." }
+        subject: { type: string, maxLength: 80, description: "Troncata a 80 caratteri; vuota o mancante diventa `other`." }
+        school: { type: string, maxLength: 100, description: "Troncata a 100 caratteri; vuota o mancante diventa `other`; salvata nel campo `class`." }
         tags:
           type: array
           maxItems: 5
@@ -1788,7 +1789,7 @@ components:
       type: object
       properties:
         _id: { $ref: "#/components/schemas/ObjectId" }
-        text: { type: string, maxLength: 500 }
+        text: { type: string, maxLength: 2000 }
         post_id:
           description: Id della nota per i commenti principali, null per le risposte.
           oneOf: [{ $ref: "#/components/schemas/ObjectId" }, { type: "null" }]

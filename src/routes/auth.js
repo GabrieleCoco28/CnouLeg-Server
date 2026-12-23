@@ -1,5 +1,6 @@
 import { Router } from "express";
 import sql from "mssql";
+import { SCHOOL_MAX_LENGTH, SUBJECT_MAX_LENGTH } from "../config.js";
 import { usersCollection } from "../db/mongo.js";
 import { authenticateToken, generateAccessToken } from "../middleware/auth.js";
 import { activeBan, roleName } from "../services/staff.js";
@@ -53,9 +54,9 @@ router.post("/api/user", async (request, response) => {
             birthdate: birthdate.value,
             gender: body.gender,
             role: body.role ? body.role : "other",
-            school: body.school ? body.school.trim().substring(0, 40) : "",
+            school: body.school ? body.school.trim().substring(0, SCHOOL_MAX_LENGTH) : "",
             bio: body.bio ? body.bio.trim().substring(0, 500) : "",
-            subject: body.subject ? body.subject.trim().substring(0, 40) : "",
+            subject: body.subject ? body.subject.trim().substring(0, SUBJECT_MAX_LENGTH) : "",
             profile_pic_url: ""
         })).insertedId;
 

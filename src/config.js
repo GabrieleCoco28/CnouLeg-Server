@@ -14,3 +14,10 @@ export const HTTPS_PORT = 443;
 // del form (fieldSize, 1 MB). Lo usa anche /api/convert per non restituire
 // documenti che poi non si potrebbero salvare.
 export const NOTE_MARKDOWN_MAX_BYTES = 1024 * 1024;
+
+// Lunghezze massime dei testi (in caratteri): i testi più lunghi vengono troncati.
+// Scuola e materia valgono sia per il profilo sia per la nota (class e subject)
+export const SCHOOL_MAX_LENGTH = 100;
+export const SUBJECT_MAX_LENGTH = 80;
+export const NOTE_TITLE_MAX_LENGTH = 100;
+export const COMMENT_MAX_LENGTH = 2000;
